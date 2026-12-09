@@ -1,5 +1,5 @@
 // 서비스워커: ① 앱 파일을 저장해 인터넷 없이 열리게 ② 다른 앱에서 "공유"로 보낸 파일 받기
-const VERSION = 'v2';
+const VERSION = 'v3';
 const APP_CACHE = 'app-' + VERSION;
 const SHELL = [
   './', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',

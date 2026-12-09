@@ -37,6 +37,7 @@ function show(view) {
   $('btnHome').hidden = !inDoc;
   $('btnShare').hidden = !inDoc;
   $('btnSave').hidden = !inDoc;
+  $('btnEdit').hidden = true;
   if (!inDoc) { $('title').textContent = '내 문서 뷰어'; state.file = null; state.kind = null; }
 }
 
@@ -221,25 +222,83 @@ async function openOffice(file, kind) {
   }
 }
 
-// ── 한글 (rhwp 편집기) ────────────────────────────
+// ── 한글: 빠른 보기(엔진만, 앱 안에 저장) + ✏️ 누를 때만 편집기 ──
+let rhwpCore = null;
+async function loadRhwpCore() {
+  if (rhwpCore) return rhwpCore;
+  let ctx = null, lastFont = '';
+  globalThis.measureTextWidth = (font, text) => {
+    if (!ctx) ctx = document.createElement('canvas').getContext('2d');
+    if (font !== lastFont) { ctx.font = font; lastFont = font; }
+    return ctx.measureText(text).width;
+  };
+  const mod = await import('./vendor/rhwp-core/rhwp.js');
+  await mod.default({ module_or_path: new URL('vendor/rhwp-core/rhwp_bg.wasm', location.href) });
+  return (rhwpCore = mod);
+}
 async function openHwp(file) {
   show('hwpView');
-  if (!state.editor) {
-    toast('한글 편집기를 불러오는 중… (처음 한 번은 30초쯤 걸려요)', 120000);
-    state.editor = await createEditor('#editor', { width: '100%', height: '100%' });
-    state.editor.onDocumentChanged?.(() => { state.dirty = true; });
+  $('editor').hidden = true; $('hwpPages').hidden = false; $('btnEdit').hidden = false;
+  state.editing = false; state.dirty = false;
+  const box = $('hwpPages'); box.innerHTML = ''; box.scrollTop = 0;
+  const slow = setTimeout(() => toast('한글 엔진 준비 중… (처음 한 번만 오래 걸려요)', 60000), 800);
+  try {
+    const core = await loadRhwpCore();
+    state.hdoc?.free?.();
+    state.hdoc = new core.HwpDocument(new Uint8Array(await file.arrayBuffer()));
+  } finally { clearTimeout(slow); $('toast').hidden = true; }
+  const n = state.hdoc.pageCount();
+  for (let i = 0; i < n; i++) {
+    let ratio = 297 / 210;
+    try { const info = JSON.parse(state.hdoc.getPageInfo(i)); const w = info.width ?? info.pageWidth, h = info.height ?? info.pageHeight; if (w && h) ratio = h / w; } catch {}
+    const div = document.createElement('div');
+    div.className = 'hpage'; div.dataset.n = i; div.style.aspectRatio = String(1 / ratio);
+    box.appendChild(div);
   }
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  await state.editor.loadFile(bytes, file.name, { skipUnsavedGuard: true });
-  state.dirty = false;
-  $('toast').hidden = true;
+  drawHwpVisible();
 }
+function drawHwpVisible() {
+  const box = $('hwpPages'); if (!state.hdoc || box.hidden) return;
+  const top = box.scrollTop - box.clientHeight, bottom = box.scrollTop + box.clientHeight * 2;
+  for (const div of box.querySelectorAll('.hpage')) {
+    if (div.dataset.drawn) continue;
+    const y = div.offsetTop, h = div.offsetHeight;
+    if (y + h >= top && y <= bottom) {
+      div.dataset.drawn = '1';
+      try { div.innerHTML = state.hdoc.renderPageSvg(+div.dataset.n); div.style.aspectRatio = ''; }
+      catch (e) { div.textContent = '이 쪽을 그리지 못했어요: ' + (e?.message || e); }
+    }
+  }
+}
+let hwpScrollTimer = 0;
+$('hwpPages').addEventListener('scroll', () => { clearTimeout(hwpScrollTimer); hwpScrollTimer = setTimeout(drawHwpVisible, 60); }, { passive: true });
+
+async function startEdit() {
+  if (!state.file || state.editing) return;
+  $('btnEdit').hidden = true; $('hwpPages').hidden = true; $('editor').hidden = false;
+  state.editing = true;
+  toast('편집기를 불러오는 중… (20~40초)', 120000);
+  try {
+    if (!state.editor) {
+      state.editor = await createEditor('#editor', { width: '100%', height: '100%' });
+      state.editor.onDocumentChanged?.(() => { state.dirty = true; });
+    }
+    const bytes = new Uint8Array(await state.file.arrayBuffer());
+    await state.editor.loadFile(bytes, state.file.name, { skipUnsavedGuard: true });
+    state.dirty = false;
+    $('toast').hidden = true;
+  } catch (e) {
+    toast('편집기를 열지 못했어요(인터넷 확인): ' + (e?.message || e), 5000);
+    state.editing = false; $('editor').hidden = true; $('hwpPages').hidden = false; $('btnEdit').hidden = false;
+  }
+}
+$('btnEdit').addEventListener('click', startEdit);
 
 // ── 지금 파일(고친 내용 포함) 꺼내기 ───────────────
 async function currentFile() {
   const f = state.file;
   if (!f) return null;
-  if ((state.kind === 'hwp' || state.kind === 'hwpx') && state.editor && state.dirty) {
+  if ((state.kind === 'hwp' || state.kind === 'hwpx') && state.editor && state.editing && state.dirty) {
     const bytes = state.kind === 'hwpx' ? await state.editor.exportHwpx() : await state.editor.exportHwp();
     return new File([bytes], f.name, { type: state.kind === 'hwpx' ? 'application/hwp+zip' : 'application/x-hwp' });
   }

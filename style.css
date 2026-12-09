@@ -35,6 +35,9 @@ section#officeView { flex: 1; display: flex; flex-direction: column; overflow: h
 #officeBody .pptx-box { margin: 0 auto; }
 #officeBody .pptx-preview-wrapper { height: auto !important; overflow: visible !important; background: transparent !important; }
 #officeBody [class*="pptx-preview-slide-wrapper-"] { margin: 0 auto 10px !important; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+#hwpPages { position: absolute; inset: 0; overflow: auto; -webkit-overflow-scrolling: touch; background: #e2e8f0; padding: 8px 0; }
+#hwpPages .hpage { background: #fff; margin: 0 auto 10px; width: calc(100% - 16px); max-width: 1000px; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+#hwpPages .hpage svg { display: block; width: 100%; height: auto; }
 #editor { width: 100%; height: 100%; }
 #editor iframe { border: 0; width: 100%; height: 100%; }
 #toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; max-width: 90vw; z-index: 10; }
