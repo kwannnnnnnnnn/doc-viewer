@@ -1,5 +1,5 @@
 // 서비스워커: ① 앱 파일을 저장해 인터넷 없이 열리게 ② 다른 앱에서 "공유"로 보낸 파일 받기
-const VERSION = 'v8';
+const VERSION = 'v9';
 // 한글 엔진(29MB)은 앱을 고쳐도 다시 받지 않도록 따로 저장. 엔진 판이 바뀔 때만 이름을 바꾼다.
 const ENGINE_CACHE = 'engine-rhwp-0.9.2';
 const ENGINE = ['vendor/rhwp-core/rhwp.js', 'vendor/rhwp-core/rhwp_bg.wasm'];
@@ -13,7 +13,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 // 설치 직후 뒤에서 한글 엔진 미리 받기(처음 한글 열 때 기다리지 않게)
 async function prefetchEngine() {
@@ -65,7 +65,7 @@ self.addEventListener('fetch', (e) => {
     const cached = await caches.match(e.request, { ignoreSearch: true });
     if (cached) {
       if (url.pathname.endsWith('/') || url.pathname.endsWith('.html')) {
-        fetch(e.request).then((r) => r.ok && caches.open(APP_CACHE).then((c) => c.put(e.request, r))).catch(() => {});
+        fetch(url.origin + url.pathname, { cache: 'no-cache' }).then((r) => r.ok && caches.open(APP_CACHE).then((c) => c.put(e.request, r))).catch(() => {});
       }
       return cached;
     }
