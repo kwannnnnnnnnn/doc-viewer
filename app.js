@@ -125,7 +125,7 @@ async function renderRecent() {
   const ul = $('recent'); ul.innerHTML = '';
   for (const r of all) {
     const li = document.createElement('li');
-    const icon = kindOf(r.name) === 'pdf' ? '📕' : '📘';
+    const icon = { pdf: '📕', xlsx: '📗', pptx: '📙', docx: '📘', hwp: '📄', hwpx: '📄' }[kindOf(r.name)] || '📄';
     const d = new Date(r.at);
     li.innerHTML = `<span>${icon}</span><span class="name"></span><span class="meta">${d.getMonth() + 1}.${d.getDate()}.</span><button class="del" title="목록에서 지우기">✕</button>`;
     li.querySelector('.name').textContent = r.name;
@@ -421,12 +421,46 @@ async function shareCurrent() {
     if (!file) return;
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file], title: file.name });
-    } else {
-      toast('이 브라우저는 파일 공유를 지원하지 않아요. 💾로 저장 후 보내 주세요.', 4000);
+      return;
     }
+    // 휴대폰 크롬은 PDF·사진 등만 공유를 허락하고 한글·엑셀·워드·PPT 파일은 막는다
+    if ((state.kind === 'hwp' || state.kind === 'hwpx') && confirm('휴대폰 크롬은 한글 파일을 바로 공유하지 못하게 막아요.\n\n[확인] PDF로 바꿔서 공유\n[취소] 휴대폰에 저장(카톡에서 파일 첨부로 보내기)')) {
+      const pdf = await hwpToPdf();
+      if (navigator.canShare?.({ files: [pdf] })) { await navigator.share({ files: [pdf], title: pdf.name }); return; }
+      downloadFile(pdf); return;
+    }
+    downloadFile(file);
+    toast('휴대폰 크롬은 이 형식을 바로 공유하지 못해요. 다운로드 폴더에 저장했으니 카톡에서 📎 → 파일로 보내 주세요.', 7000);
   } catch (err) {
     if (err?.name !== 'AbortError') toast('공유하지 못했어요: ' + (err?.message || err), 4000);
   }
+}
+function downloadFile(file) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+// 한글 → PDF(쪽 그림을 이어 붙임)
+async function hwpToPdf() {
+  toast('PDF로 바꾸는 중…', 60000);
+  await loadScript('vendor/office/pdf-lib.min.js');
+  const L = window.PDFLib, doc = await L.PDFDocument.create();
+  for (let i = 0; i < state.hdoc.pageCount(); i++) {
+    const svg = state.hdoc.renderPageSvg(i);
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    const img = new Image(); img.src = url; await img.decode();
+    const w = img.naturalWidth || 794, h = img.naturalHeight || 1123, k = 2;
+    const c = document.createElement('canvas'); c.width = w * k; c.height = h * k;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    const jpg = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9));
+    const im = await doc.embedJpg(await jpg.arrayBuffer());
+    const pw = w * 0.75, ph = h * 0.75;
+    doc.addPage([pw, ph]).drawImage(im, { x: 0, y: 0, width: pw, height: ph });
+  }
+  $('toast').hidden = true;
+  return new File([await doc.save()], state.file.name.replace(/\.hwpx?$/i, '') + '.pdf', { type: 'application/pdf' });
 }
 async function saveCurrent() {
   try {
@@ -449,7 +483,13 @@ async function takeSharedFile() {
   try {
     const cache = await caches.open('shared-files');
     const res = await cache.match('shared-file');
-    if (!res) { toast('공유된 파일을 찾지 못했어요.'); return; }
+    if (!res) {
+      const diag = await cache.match('shared-diag');
+      const what = diag ? await diag.text() : '기록 없음';
+      await cache.delete('shared-diag');
+      alert('카톡이 파일을 넘겨주지 않았어요.\n\n고치는 법: 홈 화면의 "문서뷰어" 앱을 길게 눌러 삭제한 뒤, 크롬에서 주소를 다시 열고 ⋮ → "앱 설치"로 다시 깔아 주세요. (휴대폰은 처음 설치할 때 정한 파일 종류만 받아요. 그 뒤에 엑셀·워드를 추가해서 생긴 문제예요.)\n\n그동안은 카톡에서 파일을 "저장"한 뒤 앱의 📂로 여세요.\n\n[받은 것] ' + what);
+      return;
+    }
     const name = decodeURIComponent(res.headers.get('x-file-name') || '공유문서');
     const blob = await res.blob();
     await cache.delete('shared-file');

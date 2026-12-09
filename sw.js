@@ -1,5 +1,5 @@
 // 서비스워커: ① 앱 파일을 저장해 인터넷 없이 열리게 ② 다른 앱에서 "공유"로 보낸 파일 받기
-const VERSION = 'v6';
+const VERSION = 'v7';
 // 한글 엔진(29MB)은 앱을 고쳐도 다시 받지 않도록 따로 저장. 엔진 판이 바뀔 때만 이름을 바꾼다.
 const ENGINE_CACHE = 'engine-rhwp-0.9.2';
 const ENGINE = ['vendor/rhwp-core/rhwp.js', 'vendor/rhwp-core/rhwp_bg.wasm'];
@@ -37,16 +37,23 @@ self.addEventListener('fetch', (e) => {
   // 공유로 받은 파일: 잠시 저장해 두고 앱 화면으로 넘김
   if (e.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
     e.respondWith((async () => {
+      const cache = await caches.open('shared-files');
+      await cache.delete('shared-file'); await cache.delete('shared-diag');
       try {
         const form = await e.request.formData();
-        const file = form.getAll('file').find((f) => f && typeof f !== 'string');
+        let file = null; const seen = [];
+        for (const [k, v] of form.entries()) {
+          if (typeof v === 'string') seen.push(`${k}=글자(${v.slice(0, 60)})`);
+          else { seen.push(`${k}=파일(${v.name || '이름없음'}, ${v.type || '형식없음'}, ${v.size}B)`); if (!file && v.size > 0) file = v; }
+        }
         if (file) {
-          const cache = await caches.open('shared-files');
           await cache.put('shared-file', new Response(file, {
             headers: { 'x-file-name': encodeURIComponent(file.name || '공유문서'), 'content-type': file.type || 'application/octet-stream' },
           }));
+        } else {
+          await cache.put('shared-diag', new Response(seen.join(' / ') || '아무것도 안 옴'));
         }
-      } catch (err) { /* 무시하고 화면으로 */ }
+      } catch (err) { await cache.put('shared-diag', new Response('받기 오류: ' + (err?.message || err))); }
       return Response.redirect('./?shared=1', 303);
     })());
     return;
