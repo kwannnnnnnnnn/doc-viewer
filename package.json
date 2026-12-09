@@ -14,8 +14,10 @@
     "@rhwp/core": "^0.9.2",
     "@rhwp/editor": "^0.9.2",
     "docx-preview": "^0.4.1",
+    "exceljs": "^4.4.0",
     "jszip": "^3.10.2",
     "officecrypto-tool": "^0.0.19",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "pptx-preview": "^1.0.7",
     "xlsx": "^0.18.5"

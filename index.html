@@ -18,10 +18,12 @@
     <button id="btnSave" class="icon" title="휴대폰에 저장" hidden>💾</button>
     <button id="btnShare" class="icon" title="공유" hidden>📤</button>
     <button id="btnOpen" class="icon" title="파일 열기">📂</button>
+    <button id="btnMenu" class="icon" title="더 보기">⋮</button>
   </header>
 
   <main id="home">
     <button id="bigOpen" class="big">📂 파일 열기<small>한글(HWP·HWPX) · PDF · 워드 · 엑셀 · 파워포인트</small></button>
+    <button id="bigScan" class="big2">📷 사진으로 PDF 만들기</button>
     <p class="hint">카톡·메일에서 파일을 <b>공유 → 내 문서 뷰어</b>로 보내도 바로 열립니다.<br>광고·로그인 없음 · 파일은 휴대폰 안에서만 열립니다.</p>
     <section id="recentBox" hidden>
       <h2>최근 파일</h2>
@@ -49,7 +51,19 @@
     <div id="officeBody"></div>
   </section>
 
+  <div id="findBar" hidden>
+    <input id="findInput" type="search" placeholder="찾을 글자" enterkeyhint="search">
+    <span id="findCount"></span>
+    <button id="findPrev">▲</button><button id="findNext">▼</button><button id="findClose">✕</button>
+  </div>
+  <div id="drawBar" hidden>
+    <span id="drawHint"></span>
+    <button id="drawCancel">취소</button><button id="drawOk" class="ok">넣기</button>
+  </div>
+  <div id="menu" hidden><div id="menuList"></div></div>
   <div id="toast" hidden></div>
+  <input id="scanInput" type="file" accept="image/*" multiple hidden>
+  <input id="mergeInput" type="file" accept=".pdf,application/pdf" hidden>
   <input id="fileInput" type="file" accept=".hwp,.hwpx,.pdf,.docx,.xlsx,.xls,.csv,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/comma-separated-values,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/x-hwp,application/haansofthwp,application/vnd.hancom.hwp,application/vnd.hancom.hwpx,application/octet-stream" hidden>
   <script type="module" src="app.js"></script>
 </body>

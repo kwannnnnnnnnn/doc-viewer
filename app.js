@@ -1,5 +1,6 @@
 // 내 문서 뷰어 — 한글(HWP/HWPX)은 rhwp 편집기, PDF는 pdf.js. 파일은 휴대폰 안에서만 처리한다.
 import { createEditor } from './vendor/rhwp-editor/index.js';
+import { initExtras, restorePos } from './extras.js';
 
 const $ = (id) => document.getElementById(id);
 const state = { file: null, kind: null, editor: null, dirty: false, pdf: null, scale: 1, renderToken: 0 };
@@ -87,6 +88,7 @@ function show(view) {
   $('btnShare').hidden = !inDoc;
   $('btnSave').hidden = !inDoc;
   $('btnEdit').hidden = true;
+  $('drawBar').hidden = true;
   if (!inDoc) { $('title').textContent = '내 문서 뷰어'; state.file = null; state.kind = null; }
 }
 
@@ -151,12 +153,16 @@ async function openFile(file) {
   if (kindOf(name) !== kind && !(kind === 'xlsx' && kindOf(name) === 'xlsx')) name = (name || '문서').replace(/\.[a-z0-9]{2,5}$/i, '') + '.' + kind;
   if (name !== file.name) file = new File([file], name, { type: file.type });
   state.file = file; state.kind = kind; state.dirty = false;
+  Object.assign(state, { xlEditing: false, docEditing: false, exportEdited: null, xlEdits: new Map(), docx: null, hscale: 1 });
+  $('hwpPages').style.removeProperty('--hs'); $('officeBody').classList.remove('editing'); $('findBar').hidden = true;
+  if (speechSynthesis.speaking) speechSynthesis.cancel();
   $('title').textContent = file.name;
   saveRecent(file);
   try {
     if (kind === 'pdf') await openPdf(file);
     else if (OFFICE.has(kind)) await openOffice(file, kind);
     else await openHwp(file);
+    restorePos();
   } catch (err) {
     console.error(err);
     const m = String(err?.message || err);
@@ -180,7 +186,7 @@ async function loadPdfJs() {
 async function openPdf(file) {
   show('pdfView');
   const lib = await loadPdfJs();
-  if (state.pdf) { state.pdf.destroy(); state.pdf = null; }
+  if (state.pdf) { const old = state.pdf; state.pdf = null; try { (old.loadingTask?.destroy || old.destroy)?.call(old.loadingTask || old); } catch {} }
   const data = new Uint8Array(await file.arrayBuffer());
   const task = lib.getDocument({
     data,
@@ -277,6 +283,7 @@ async function openOffice(file, kind) {
     const tabs = $('sheetTabs'); tabs.innerHTML = '';
     const showSheet = (name) => {
       for (const b of tabs.children) b.classList.toggle('on', b.textContent === name);
+      state.xlSheet = name; state.xlWorkbook = wb;
       const ws = wb.Sheets[name];
       // 실제 값이 있는 칸까지만(빈 칸 수십만 개 때문에 휴대폰이 멈추는 것 막기), 최대 3000행·200열
       let maxR = 0, maxC = 0;
@@ -289,6 +296,9 @@ async function openOffice(file, kind) {
       if (ws['!ref']) ws['!ref'] = window.XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.min(maxR, 2999), c: Math.min(maxC, 199) } });
       const html = window.XLSX.utils.sheet_to_html(ws, { editable: false }) + (cut ? '<p style="padding:8px">※ 너무 커서 앞 3000행·200열까지만 보여요.</p>' : '');
       body.innerHTML = html.replace(/<table/, '<table class="sheet"');
+      // 고친 칸 다시 보이기 + 고치는 중이면 계속 고칠 수 있게
+      for (const e of state.xlEdits.values()) if (e.sheet === name) { const td = body.querySelector(`td[id$="-${e.addr}"]`); if (td) td.textContent = e.text; }
+      if (state.xlEditing) state.makeSheetEditable(name);
     };
     for (const name of wb.SheetNames) {
       const b = document.createElement('button'); b.textContent = name; b.onclick = () => showSheet(name); tabs.appendChild(b);
@@ -396,6 +406,7 @@ $('btnEdit').addEventListener('click', startEdit);
 async function currentFile() {
   const f = state.file;
   if (!f) return null;
+  if (state.dirty && state.exportEdited) return state.exportEdited();
   if ((state.kind === 'hwp' || state.kind === 'hwpx') && state.editor && state.editing && state.dirty) {
     const bytes = state.kind === 'hwpx' ? await state.editor.exportHwpx() : await state.editor.exportHwp();
     return new File([bytes], f.name, { type: state.kind === 'hwpx' ? 'application/hwp+zip' : 'application/x-hwp' });
@@ -462,6 +473,7 @@ window.addEventListener('beforeunload', (e) => { if (state.dirty) { e.preventDef
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) openFile(f); });
 
+initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
 if ('serviceWorker' in navigator && location.hostname !== 'localhost') navigator.serviceWorker.register('sw.js').catch(() => {});
 renderRecent();

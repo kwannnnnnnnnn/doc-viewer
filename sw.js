@@ -1,11 +1,11 @@
 // 서비스워커: ① 앱 파일을 저장해 인터넷 없이 열리게 ② 다른 앱에서 "공유"로 보낸 파일 받기
-const VERSION = 'v5';
+const VERSION = 'v6';
 // 한글 엔진(29MB)은 앱을 고쳐도 다시 받지 않도록 따로 저장. 엔진 판이 바뀔 때만 이름을 바꾼다.
 const ENGINE_CACHE = 'engine-rhwp-0.9.2';
 const ENGINE = ['vendor/rhwp-core/rhwp.js', 'vendor/rhwp-core/rhwp_bg.wasm'];
 const APP_CACHE = 'app-' + VERSION;
 const SHELL = [
-  './', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
+  './', 'index.html', 'style.css', 'app.js', 'extras.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png',
   'vendor/rhwp-editor/index.js', 'vendor/rhwp-editor/transport.js',
   'vendor/rhwp-editor/password-save-contract.js', 'vendor/rhwp-editor/document-agent-contract.js',
