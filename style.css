@@ -70,3 +70,4 @@ canvas.drawlayer { position: absolute; inset: 0; width: 100%; height: 100%; touc
 body.night { background: #0f172a; }
 body.night #pdfPages, body.night #hwpPages, body.night #officeBody { background: #1e293b; }
 body.night #pdfPages canvas, body.night .hpage, body.night #officeBody > * { filter: invert(.88) hue-rotate(180deg); }
+.ver { text-align: center; color: #94a3b8; font-size: 12px; margin-top: 18px; }

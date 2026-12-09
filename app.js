@@ -515,6 +515,15 @@ document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataT
 
 initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
-if ('serviceWorker' in navigator && location.hostname !== 'localhost') navigator.serviceWorker.register('sw.js').catch(() => {});
+const APP_VERSION = 'v8';
+$('ver').textContent = '판 ' + APP_VERSION;
+if ('serviceWorker' in navigator && location.hostname !== 'localhost') {
+  // 새 판이 들어오면(고치는 중이 아니면) 한 번 새로 불러와 바로 새 판으로
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !state.dirty && !sessionStorage.getItem('reloaded')) { sessionStorage.setItem('reloaded', '1'); location.reload(); }
+  });
+  navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {});
+}
 renderRecent();
 takeSharedFile();
