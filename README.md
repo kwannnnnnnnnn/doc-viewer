@@ -8,3 +8,4 @@
 - 워드(docx): [docx-preview](https://github.com/VolodymyrBaydalka/docxjs)(Apache-2.0) + JSZip(MIT)
 - 엑셀(xlsx·xls·csv): [SheetJS](https://sheetjs.com)(Apache-2.0)
 - 파워포인트(pptx): [pptx-preview](https://www.npmjs.com/package/pptx-preview)(ISC)
+- 암호 문서: [officecrypto-tool](https://github.com/zurmokeeper/officecrypto-tool)(MIT, 워드·엑셀·파워포인트), pdf.js(PDF), rhwp(한글)

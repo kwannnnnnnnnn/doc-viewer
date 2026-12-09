@@ -22,14 +22,63 @@ function kindOf(name) {
   return null;
 }
 const OFFICE = new Set(['docx', 'xlsx', 'pptx']);
-async function sniffKind(file) {
-  const k = kindOf(file.name);
-  if (k) return k;
-  const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-  if (head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46) return 'pdf';          // %PDF
-  if (head[0] === 0xD0 && head[1] === 0xCF && head[2] === 0x11 && head[3] === 0xE0) return 'hwp';          // OLE(HWP 5.0)
-  if (head[0] === 0x50 && head[1] === 0x4B) return 'hwpx';                                                 // ZIP(HWPX)
+// 파일 속을 보고 형식 판별(이름에 확장자가 없거나 틀려도 열리게)
+function bytesHas(u8, text, utf16 = false) {
+  const pat = [];
+  for (const ch of text) { pat.push(ch.charCodeAt(0)); if (utf16) pat.push(0); }
+  const first = pat[0], n = u8.length - pat.length;
+  outer: for (let i = 0; i <= n; i++) {
+    if (u8[i] !== first) continue;
+    for (let j = 1; j < pat.length; j++) if (u8[i + j] !== pat[j]) continue outer;
+    return true;
+  }
+  return false;
+}
+function sniffBytes(u8) {
+  if (u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46) return 'pdf';
+  if (u8[0] === 0x50 && u8[1] === 0x4B) {
+    if (bytesHas(u8, 'word/')) return 'docx';
+    if (bytesHas(u8, 'xl/')) return 'xlsx';
+    if (bytesHas(u8, 'ppt/')) return 'pptx';
+    return 'hwpx';
+  }
+  if (u8[0] === 0xD0 && u8[1] === 0xCF && u8[2] === 0x11 && u8[3] === 0xE0) {
+    if (bytesHas(u8, 'EncryptedPackage', true)) return 'encrypted';
+    if (bytesHas(u8, 'FileHeader', true)) return 'hwp';
+    if (bytesHas(u8, 'Workbook', true) || bytesHas(u8, 'Book', true)) return 'xlsx';
+    if (bytesHas(u8, 'WordDocument', true)) return 'doc';
+    if (bytesHas(u8, 'PowerPoint Document', true)) return 'ppt';
+    return 'hwp';
+  }
   return null;
+}
+async function sniffKind(file) {
+  const u8 = new Uint8Array(await file.arrayBuffer());
+  const inside = sniffBytes(u8);
+  const byName = kindOf(file.name);
+  if (inside === 'encrypted' || inside === 'doc' || inside === 'ppt') return inside;
+  if (byName === 'xlsx' && /\.csv$/i.test(file.name)) return 'xlsx';
+  return inside || byName;
+}
+function askPassword(msg) {
+  const pw = prompt(msg || '암호가 걸린 문서예요. 암호를 넣어 주세요.');
+  if (pw === null) throw new Error('암호 입력을 취소했어요.');
+  return pw;
+}
+// 워드·엑셀·파워포인트 암호 풀기(휴대폰 안에서만)
+let officeCrypto = null;
+async function decryptOffice(file) {
+  officeCrypto ??= await import('./vendor/office/officecrypto.mjs');
+  const u8 = new Uint8Array(await file.arrayBuffer());
+  let msg = '암호가 걸린 문서예요. 암호를 넣어 주세요.';
+  for (let i = 0; i < 3; i++) {
+    const pw = askPassword(msg);
+    toast('암호 푸는 중… (휴대폰에선 10~20초)', 60000);
+    await new Promise((r) => setTimeout(r, 50));
+    try { const out = await officeCrypto.decrypt(u8, pw); $('toast').hidden = true; return new File([out], file.name, { type: file.type }); }
+    catch { $('toast').hidden = true; msg = '암호가 틀렸어요. 다시 넣어 주세요.'; }
+  }
+  throw new Error('암호가 맞지 않아요.');
 }
 function show(view) {
   for (const id of ['home', 'pdfView', 'hwpView', 'officeView']) $(id).hidden = id !== view;
@@ -88,10 +137,18 @@ async function renderRecent() {
 
 // ── 파일 열기 ─────────────────────────────────────
 async function openFile(file) {
-  const kind = await sniffKind(file);
-  if (!kind) { toast('한글·PDF·워드(docx)·엑셀(xlsx·xls·csv)·파워포인트(pptx)만 열 수 있어요. 옛 형식 doc·ppt는 안 돼요.', 5000); return; }
+  let kind;
+  try {
+    kind = await sniffKind(file);
+    if (kind === 'encrypted' || (kind === 'xlsx' && /\.xls$/i.test(file.name) && await isEncryptedXls(file))) {
+      file = await decryptOffice(file);
+      kind = sniffBytes(new Uint8Array(await file.arrayBuffer()));
+    }
+  } catch (err) { toast(err?.message || String(err), 4000); return; }
+  if (kind === 'doc' || kind === 'ppt') { toast('옛 형식(doc·ppt)은 아직 못 열어요. 워드·파워포인트에서 docx·pptx로 저장하면 열려요.', 6000); return; }
+  if (!kind || kind === 'encrypted') { toast('한글·PDF·워드(docx)·엑셀(xlsx·xls·csv)·파워포인트(pptx)만 열 수 있어요.', 5000); return; }
   let name = file.name;
-  if (!kindOf(name)) name = (name || '문서') + '.' + kind;
+  if (kindOf(name) !== kind && !(kind === 'xlsx' && kindOf(name) === 'xlsx')) name = (name || '문서').replace(/\.[a-z0-9]{2,5}$/i, '') + '.' + kind;
   if (name !== file.name) file = new File([file], name, { type: file.type });
   state.file = file; state.kind = kind; state.dirty = false;
   $('title').textContent = file.name;
@@ -102,8 +159,14 @@ async function openFile(file) {
     else await openHwp(file);
   } catch (err) {
     console.error(err);
-    toast('파일을 열지 못했어요: ' + (err?.message || err), 5000);
+    const m = String(err?.message || err);
+    if (/drm|fasoo|softcamp|markany|unsupported file|not a zip|corrupt/i.test(m)) toast('열 수 없는 파일이에요. 회사 보안(DRM)이 걸린 파일은 회사 PC에서만 열려요.', 6000);
+    else toast('파일을 열지 못했어요: ' + m, 6000);
   }
+}
+async function isEncryptedXls(file) {
+  try { officeCrypto ??= await import('./vendor/office/officecrypto.mjs'); return await officeCrypto.isEncrypted(new Uint8Array(await file.arrayBuffer())); }
+  catch { return false; }
 }
 
 // ── PDF (pdf.js) ─────────────────────────────────
@@ -119,11 +182,16 @@ async function openPdf(file) {
   const lib = await loadPdfJs();
   if (state.pdf) { state.pdf.destroy(); state.pdf = null; }
   const data = new Uint8Array(await file.arrayBuffer());
-  state.pdf = await lib.getDocument({
+  const task = lib.getDocument({
     data,
     cMapUrl: new URL('./vendor/pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
     standardFontDataUrl: new URL('./vendor/pdfjs/standard_fonts/', import.meta.url).href,
-  }).promise;
+  });
+  task.onPassword = (update, reason) => {
+    const pw = prompt(reason === 2 ? '암호가 틀렸어요. 다시 넣어 주세요.' : '암호가 걸린 PDF예요. 암호를 넣어 주세요.');
+    if (pw === null) task.destroy(); else update(pw);
+  };
+  state.pdf = await task.promise;
   state.scale = 1;
   await layoutPdf();
 }
@@ -200,11 +268,26 @@ async function openOffice(file, kind) {
     if (page && page.offsetWidth > width) box.style.zoom = String((width - 8) / (page.offsetWidth + 16));
   } else if (kind === 'xlsx') {
     await loadScript('vendor/office/xlsx.full.min.js');
-    const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
+    const u8 = new Uint8Array(buf);
+    const isCsv = /\.csv$/i.test(file.name);
+    const utf8 = (() => { try { new TextDecoder('utf-8', { fatal: true }).decode(u8); return true; } catch { return false; } })();
+    const wb = isCsv
+      ? window.XLSX.read(new TextDecoder(utf8 ? 'utf-8' : 'euc-kr').decode(u8), { type: 'string', cellDates: true })
+      : window.XLSX.read(u8, { type: 'array', cellDates: true });
     const tabs = $('sheetTabs'); tabs.innerHTML = '';
     const showSheet = (name) => {
       for (const b of tabs.children) b.classList.toggle('on', b.textContent === name);
-      const html = window.XLSX.utils.sheet_to_html(wb.Sheets[name], { editable: false });
+      const ws = wb.Sheets[name];
+      // 실제 값이 있는 칸까지만(빈 칸 수십만 개 때문에 휴대폰이 멈추는 것 막기), 최대 3000행·200열
+      let maxR = 0, maxC = 0;
+      for (const k of Object.keys(ws)) {
+        if (k[0] === '!') continue;
+        const a = window.XLSX.utils.decode_cell(k);
+        if (a.r > maxR) maxR = a.r; if (a.c > maxC) maxC = a.c;
+      }
+      const cut = maxR >= 3000 || maxC >= 200;
+      if (ws['!ref']) ws['!ref'] = window.XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.min(maxR, 2999), c: Math.min(maxC, 199) } });
+      const html = window.XLSX.utils.sheet_to_html(ws, { editable: false }) + (cut ? '<p style="padding:8px">※ 너무 커서 앞 3000행·200열까지만 보여요.</p>' : '');
       body.innerHTML = html.replace(/<table/, '<table class="sheet"');
     };
     for (const name of wb.SheetNames) {
@@ -245,7 +328,21 @@ async function openHwp(file) {
   try {
     const core = await loadRhwpCore();
     state.hdoc?.free?.();
-    state.hdoc = new core.HwpDocument(new Uint8Array(await file.arrayBuffer()));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    state.hwpPlain = null;
+    try { state.hdoc = new core.HwpDocument(bytes); }
+    catch (err) {
+      if (!/암호|비밀번호|password|encrypt/i.test(String(err?.message || err))) throw err;
+      clearTimeout(slow); $('toast').hidden = true;
+      let msg = '암호가 걸린 한글 문서예요. 암호를 넣어 주세요.';
+      for (let i = 0; ; i++) {
+        const pw = askPassword(msg);
+        try { state.hdoc = core.HwpDocument.openWithPassword(bytes, pw); break; }
+        catch { if (i >= 2) throw new Error('암호가 맞지 않아요.'); msg = '암호가 틀렸어요. 다시 넣어 주세요.'; }
+      }
+      // 편집기로 넘길 때 쓸 암호 풀린 사본
+      try { state.hwpPlain = state.kind === 'hwpx' ? state.hdoc.exportHwpx() : state.hdoc.exportHwp(); } catch {}
+    }
   } finally { clearTimeout(slow); $('toast').hidden = true; }
   const n = state.hdoc.pageCount();
   for (let i = 0; i < n; i++) {
@@ -283,7 +380,8 @@ async function startEdit() {
       state.editor = await createEditor('#editor', { width: '100%', height: '100%' });
       state.editor.onDocumentChanged?.(() => { state.dirty = true; });
     }
-    const bytes = new Uint8Array(await state.file.arrayBuffer());
+    const bytes = state.hwpPlain || new Uint8Array(await state.file.arrayBuffer());
+    if (state.hwpPlain) toast('암호를 푼 사본을 고쳐요. 저장하면 암호 없이 저장돼요.', 5000);
     await state.editor.loadFile(bytes, state.file.name, { skipUnsavedGuard: true });
     state.dirty = false;
     $('toast').hidden = true;
