@@ -1,4 +1,5 @@
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; font-family: -apple-system, "Malgun Gothic", "Noto Sans KR", sans-serif; background: #f1f5f9; color: #0f172a; }
 body { display: flex; flex-direction: column; }
 #bar { display: flex; align-items: center; gap: 4px; padding: 8px 8px; padding-top: max(8px, env(safe-area-inset-top)); background: #2563eb; color: #fff; flex: none; }
@@ -23,6 +24,17 @@ section#pdfView, section#hwpView { flex: 1; position: relative; overflow: hidden
 #pdfPages canvas { display: block; width: 100%; height: 100%; }
 #zoomBar { position: absolute; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; background: rgba(15,23,42,.85); color: #fff; padding: 6px 10px; border-radius: 999px; font-size: 13px; }
 #zoomBar button { background: none; border: 0; color: #fff; font-size: 18px; width: 32px; height: 32px; }
+section#officeView { flex: 1; display: flex; flex-direction: column; overflow: hidden; background: #e2e8f0; }
+#officeBody { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; }
+#sheetTabs { display: flex; gap: 4px; overflow-x: auto; padding: 6px; background: #fff; border-bottom: 1px solid #cbd5e1; flex: none; }
+#sheetTabs button { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 6px; padding: 6px 10px; white-space: nowrap; font-size: 13px; }
+#sheetTabs button.on { background: #2563eb; color: #fff; border-color: #2563eb; }
+#officeBody table.sheet { border-collapse: collapse; background: #fff; font-size: 12px; }
+#officeBody table.sheet td, #officeBody table.sheet th { border: 1px solid #cbd5e1; padding: 3px 6px; white-space: nowrap; }
+#officeBody .docx-wrapper { background: #e2e8f0 !important; padding: 8px !important; }
+#officeBody .pptx-box { margin: 0 auto; }
+#officeBody .pptx-preview-wrapper { height: auto !important; overflow: visible !important; background: transparent !important; }
+#officeBody [class*="pptx-preview-slide-wrapper-"] { margin: 0 auto 10px !important; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
 #editor { width: 100%; height: 100%; }
 #editor iframe { border: 0; width: 100%; height: 100%; }
 #toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; max-width: 90vw; z-index: 10; }

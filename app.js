@@ -16,8 +16,12 @@ function kindOf(name) {
   if (n.endsWith('.pdf')) return 'pdf';
   if (n.endsWith('.hwpx')) return 'hwpx';
   if (n.endsWith('.hwp')) return 'hwp';
+  if (n.endsWith('.docx')) return 'docx';
+  if (n.endsWith('.xlsx') || n.endsWith('.xls') || n.endsWith('.csv')) return 'xlsx';
+  if (n.endsWith('.pptx')) return 'pptx';
   return null;
 }
+const OFFICE = new Set(['docx', 'xlsx', 'pptx']);
 async function sniffKind(file) {
   const k = kindOf(file.name);
   if (k) return k;
@@ -28,7 +32,7 @@ async function sniffKind(file) {
   return null;
 }
 function show(view) {
-  for (const id of ['home', 'pdfView', 'hwpView']) $(id).hidden = id !== view;
+  for (const id of ['home', 'pdfView', 'hwpView', 'officeView']) $(id).hidden = id !== view;
   const inDoc = view !== 'home';
   $('btnHome').hidden = !inDoc;
   $('btnShare').hidden = !inDoc;
@@ -84,7 +88,7 @@ async function renderRecent() {
 // ── 파일 열기 ─────────────────────────────────────
 async function openFile(file) {
   const kind = await sniffKind(file);
-  if (!kind) { toast('한글(HWP·HWPX)이나 PDF 파일만 열 수 있어요.'); return; }
+  if (!kind) { toast('한글·PDF·워드(docx)·엑셀(xlsx·xls·csv)·파워포인트(pptx)만 열 수 있어요. 옛 형식 doc·ppt는 안 돼요.', 5000); return; }
   let name = file.name;
   if (!kindOf(name)) name = (name || '문서') + '.' + kind;
   if (name !== file.name) file = new File([file], name, { type: file.type });
@@ -93,6 +97,7 @@ async function openFile(file) {
   saveRecent(file);
   try {
     if (kind === 'pdf') await openPdf(file);
+    else if (OFFICE.has(kind)) await openOffice(file, kind);
     else await openHwp(file);
   } catch (err) {
     console.error(err);
@@ -169,6 +174,51 @@ function zoom(f) {
   const ratio = box.scrollTop / Math.max(1, box.scrollHeight);
   state.scale = Math.min(4, Math.max(0.5, state.scale * f));
   layoutPdf().then(() => { box.scrollTop = ratio * box.scrollHeight; });
+}
+
+// ── 워드·엑셀·파워포인트 (보기 전용) ───────────────
+const loaded = {};
+function loadScript(src) {
+  return loaded[src] ??= new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error(src + ' 불러오기 실패'));
+    document.head.appendChild(s);
+  });
+}
+async function openOffice(file, kind) {
+  show('officeView');
+  const body = $('officeBody'); body.innerHTML = ''; $('sheetTabs').hidden = true;
+  const buf = await file.arrayBuffer();
+  const width = body.clientWidth;
+  if (kind === 'docx') {
+    await loadScript('vendor/office/jszip.min.js');
+    await loadScript('vendor/office/docx-preview.min.js');
+    const box = document.createElement('div'); body.appendChild(box);
+    await window.docx.renderAsync(buf, box, null, { inWrapper: true, breakPages: true, experimental: true });
+    const page = box.querySelector('section.docx');
+    if (page && page.offsetWidth > width) box.style.zoom = String((width - 8) / (page.offsetWidth + 16));
+  } else if (kind === 'xlsx') {
+    await loadScript('vendor/office/xlsx.full.min.js');
+    const wb = window.XLSX.read(buf, { type: 'array', cellDates: true });
+    const tabs = $('sheetTabs'); tabs.innerHTML = '';
+    const showSheet = (name) => {
+      for (const b of tabs.children) b.classList.toggle('on', b.textContent === name);
+      const html = window.XLSX.utils.sheet_to_html(wb.Sheets[name], { editable: false });
+      body.innerHTML = html.replace(/<table/, '<table class="sheet"');
+    };
+    for (const name of wb.SheetNames) {
+      const b = document.createElement('button'); b.textContent = name; b.onclick = () => showSheet(name); tabs.appendChild(b);
+    }
+    tabs.hidden = wb.SheetNames.length < 2;
+    showSheet(wb.SheetNames[0]);
+  } else if (kind === 'pptx') {
+    await loadScript('vendor/office/pptx-preview.umd.js');
+    const box = document.createElement('div'); box.className = 'pptx-box'; body.appendChild(box);
+    const w = Math.min(width, 1000);
+    const viewer = window.pptxPreview.init(box, { width: w, height: Math.round(w * 9 / 16), mode: 'list' });
+    state.pptx = viewer;
+    await viewer.preview(buf);
+  }
 }
 
 // ── 한글 (rhwp 편집기) ────────────────────────────

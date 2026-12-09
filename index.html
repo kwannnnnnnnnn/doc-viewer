@@ -20,7 +20,7 @@
   </header>
 
   <main id="home">
-    <button id="bigOpen" class="big">📂 파일 열기<small>한글(HWP·HWPX) · PDF</small></button>
+    <button id="bigOpen" class="big">📂 파일 열기<small>한글(HWP·HWPX) · PDF · 워드 · 엑셀 · 파워포인트</small></button>
     <p class="hint">카톡·메일에서 파일을 <b>공유 → 내 문서 뷰어</b>로 보내도 바로 열립니다.<br>광고·로그인 없음 · 파일은 휴대폰 안에서만 열립니다.</p>
     <section id="recentBox" hidden>
       <h2>최근 파일</h2>
@@ -42,8 +42,13 @@
     <div id="editor"></div>
   </section>
 
+  <section id="officeView" hidden>
+    <nav id="sheetTabs" hidden></nav>
+    <div id="officeBody"></div>
+  </section>
+
   <div id="toast" hidden></div>
-  <input id="fileInput" type="file" accept=".hwp,.hwpx,.pdf,application/pdf" hidden>
+  <input id="fileInput" type="file" accept=".hwp,.hwpx,.pdf,.docx,.xlsx,.xls,.csv,.pptx,application/pdf" hidden>
   <script type="module" src="app.js"></script>
 </body>
 </html>
