@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2563eb">
+  <title>내 문서 뷰어</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="bar">
+    <button id="btnHome" class="icon" title="처음으로" hidden>←</button>
+    <h1 id="title">내 문서 뷰어</h1>
+    <button id="btnSave" class="icon" title="휴대폰에 저장" hidden>💾</button>
+    <button id="btnShare" class="icon" title="공유" hidden>📤</button>
+    <button id="btnOpen" class="icon" title="파일 열기">📂</button>
+  </header>
+
+  <main id="home">
+    <button id="bigOpen" class="big">📂 파일 열기<small>한글(HWP·HWPX) · PDF</small></button>
+    <p class="hint">카톡·메일에서 파일을 <b>공유 → 내 문서 뷰어</b>로 보내도 바로 열립니다.<br>광고·로그인 없음 · 파일은 휴대폰 안에서만 열립니다.</p>
+    <section id="recentBox" hidden>
+      <h2>최근 파일</h2>
+      <ul id="recent"></ul>
+    </section>
+  </main>
+
+  <section id="pdfView" hidden>
+    <div id="pdfPages"></div>
+    <div id="zoomBar">
+      <button id="zoomOut">－</button>
+      <span id="zoomLabel">100%</span>
+      <button id="zoomIn">＋</button>
+      <span id="pageLabel"></span>
+    </div>
+  </section>
+
+  <section id="hwpView" hidden>
+    <div id="editor"></div>
+  </section>
+
+  <div id="toast" hidden></div>
+  <input id="fileInput" type="file" accept=".hwp,.hwpx,.pdf,application/pdf" hidden>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

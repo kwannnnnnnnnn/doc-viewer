@@ -1,0 +1,58 @@
+// 서비스워커: ① 앱 파일을 저장해 인터넷 없이 열리게 ② 다른 앱에서 "공유"로 보낸 파일 받기
+const VERSION = 'v1';
+const APP_CACHE = 'app-' + VERSION;
+const SHELL = [
+  './', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
+  'icons/icon-192.png', 'icons/icon-512.png',
+  'vendor/rhwp-editor/index.js', 'vendor/rhwp-editor/transport.js',
+  'vendor/rhwp-editor/password-save-contract.js', 'vendor/rhwp-editor/document-agent-contract.js',
+  'vendor/pdfjs/pdf.min.mjs', 'vendor/pdfjs/pdf.worker.min.mjs',
+];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil((async () => {
+    for (const k of await caches.keys()) if (k.startsWith('app-') && k !== APP_CACHE) await caches.delete(k);
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  if (url.origin !== location.origin) return;            // 한글 편집기(다른 주소)는 건드리지 않음
+
+  // 공유로 받은 파일: 잠시 저장해 두고 앱 화면으로 넘김
+  if (e.request.method === 'POST' && url.pathname.endsWith('/share-target')) {
+    e.respondWith((async () => {
+      try {
+        const form = await e.request.formData();
+        const file = form.getAll('file').find((f) => f && typeof f !== 'string');
+        if (file) {
+          const cache = await caches.open('shared-files');
+          await cache.put('shared-file', new Response(file, {
+            headers: { 'x-file-name': encodeURIComponent(file.name || '공유문서'), 'content-type': file.type || 'application/octet-stream' },
+          }));
+        }
+      } catch (err) { /* 무시하고 화면으로 */ }
+      return Response.redirect('./?shared=1', 303);
+    })());
+    return;
+  }
+
+  if (e.request.method !== 'GET') return;
+  // 앱 파일: 저장본 먼저, 없으면 받아서 저장(글꼴 지도 등 큰 파일은 처음 쓸 때 저장)
+  e.respondWith((async () => {
+    const cached = await caches.match(e.request, { ignoreSearch: true });
+    if (cached) {
+      if (url.pathname.endsWith('/') || url.pathname.endsWith('.html')) {
+        fetch(e.request).then((r) => r.ok && caches.open(APP_CACHE).then((c) => c.put(e.request, r))).catch(() => {});
+      }
+      return cached;
+    }
+    const res = await fetch(e.request);
+    if (res.ok) (await caches.open(APP_CACHE)).put(e.request, res.clone());
+    return res;
+  })());
+});
