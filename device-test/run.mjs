@@ -223,7 +223,15 @@ async function testPdf() {
   if (await menu('형광펜')) {
     const r = await rectOf('#pdfPages .page');
     const [x1, y1] = P(r.x + r.w * 0.15, r.y + r.h * 0.2), [x2] = P(r.x + r.w * 0.75, 0);
-    await sh(`input swipe ${x1} ${y1} ${x2} ${y1} 700`);
+    // 손가락 신호가 끝까지 들어오는지 기록(형광펜이 짧게 끊기는지 확인)
+    await page.evaluate(() => {
+      const c = (window.__pe = { n: {}, maxX: 0, minX: 1e9 });
+      for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'lostpointercapture'])
+        document.addEventListener(t, (e) => { c.n[t] = (c.n[t] || 0) + 1; const x = e.clientX ?? e.touches?.[0]?.clientX; if (x != null) { c.maxX = Math.max(c.maxX, x); c.minX = Math.min(c.minX, x); } }, true);
+    });
+    await sh(`input swipe ${x1} ${y1} ${x2} ${y1} 900`);
+    await sleep(500);
+    log('  손가락 신호', await page.evaluate(() => window.__pe), '목표 x', r.x + r.w * 0.15, '→', r.x + r.w * 0.75);
     await shot('pdf_형광펜칠함');
     await tapSel('#drawOk');
     const t = await waitToast(/넣었어요|못/, 20000);
@@ -325,6 +333,9 @@ async function testHwp(f, mime) {
   await shot(`${f}_편집기`);
   if (fr) {
     const fo = await frameOffset(fr);
+    // 문서 맨 위로(앞 문서에서 내려가 있던 자리가 남아 있을 수 있음)
+    await fr.evaluate(() => { const sc = document.querySelector('#scroll-container'); if (sc) sc.scrollTop = 0; });
+    await sleep(800);
     // 문서 쪽 그림 자리(자리 잡을 때까지 두 번 재서 같으면)
     let pg = null;
     for (let k = 0; k < 20; k++) {
