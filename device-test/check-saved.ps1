@@ -1,4 +1,4 @@
-# 가상 폰에서 저장해 온 파일(device-out\saved)을 PC의 Excel·Word·한글·PDF로 열어 고친 글자가 들어 있는지 확인
+﻿# 가상 폰에서 저장해 온 파일(device-out\saved)을 PC의 Excel·Word·한글·PDF로 열어 고친 글자가 들어 있는지 확인
 param([string]$dir = (Join-Path $PSScriptRoot '..\_test\device-out\saved'))
 $ErrorActionPreference = 'Continue'
 $files = Get-ChildItem $dir -File
@@ -35,6 +35,13 @@ foreach ($f in $files) {
         } else { "한글 $($f.Name): 못 엶" }
       } catch { "한글 $($f.Name): 오류 $($_.Exception.Message)" } finally { $h.Quit() }
     }
+    '\.pptx$' {
+      $pp = New-Object -ComObject PowerPoint.Application
+      try { $pr = $pp.Presentations.Open($f.FullName, $true, $false, $false); "PPT $($f.Name): 열림 · 슬라이드 $($pr.Slides.Count)장"; $pr.Close() }
+      catch { "PPT $($f.Name): 못 엶 $($_.Exception.Message)" }
+      finally { $pp.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($pp) }
+    }
+    '\.pdf$' { $b = [IO.File]::ReadAllBytes($f.FullName); $t = [Text.Encoding]::ASCII.GetString($b); "PDF $($f.Name): $($f.Length)B · 쪽 $(([regex]::Matches($t, '/Type\s*/Page[^s]')).Count) · 암호 $(if ($t -match '/Encrypt') {'있음'} else {'없음'})" }
     default { "기타 $($f.Name) $($f.Length)B" }
   }
 }

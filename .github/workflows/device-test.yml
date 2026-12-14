@@ -30,6 +30,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            device-test/ime/*.gradle*
       - name: 부품 받기
         run: npm ci --ignore-scripts && npm i --no-save --ignore-scripts playwright@1.66.0
       - name: 화면 파일 넣기
