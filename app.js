@@ -263,10 +263,20 @@ async function isEncryptedXls(file) {
 
 // ── PDF (pdf.js) ─────────────────────────────────
 let pdfjs = null;
+function modernJs() {
+  try {
+    return typeof Uint8Array.prototype.toHex === 'function' && typeof Map.prototype.getOrInsertComputed === 'function'
+      && typeof Math.sumPrecise === 'function' && typeof Promise.try === 'function' && typeof Uint8Array.fromBase64 === 'function'
+      && typeof Iterator === 'function' && typeof Iterator.prototype.toArray === 'function' && typeof Set.prototype.intersection === 'function'
+      && typeof Float16Array === 'function' && typeof ArrayBuffer.prototype.transferToFixedLength === 'function';
+  } catch { return false; }
+}
 async function loadPdfJs() {
   if (pdfjs) return pdfjs;
-  pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
+  // 새 pdf.js는 최신 브라우저 기능을 바로 쓴다 → 웹 화면 부품이 옛 판인 휴대폰(옛 안드로이드·옛 iOS)은 legacy 판으로
+  const dir = modernJs() ? 'vendor/pdfjs/' : 'vendor/pdfjs/legacy/';
+  pdfjs = await import('./' + dir + 'pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('./' + dir + 'pdf.worker.min.mjs', import.meta.url).href;
   return pdfjs;
 }
 async function openPdf(file) {
@@ -722,7 +732,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataT
 
 initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
-const APP_VERSION = 'v15';
+const APP_VERSION = 'v16';
 if ($('ver')) $('ver').textContent = '판 ' + APP_VERSION + (IS_APP ? ' · 앱' : '');
 if ('serviceWorker' in navigator && location.hostname !== 'localhost' && !IS_APP) {
   // 새 판이 들어오면(고치는 중이 아니면) 한 번 새로 불러와 바로 새 판으로

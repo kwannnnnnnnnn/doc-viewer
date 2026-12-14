@@ -6,6 +6,7 @@
 (() => {
   if (window.__docTouchSelect) return;
   window.__docTouchSelect = true;
+  const dlog = (window.__dtsLog = []); const L = (m) => { dlog.push(m); if (dlog.length > 40) dlog.shift(); }; // 시험·문제 확인용 짧은 기록
   const LONG = 420, SLOP = 10, EDGE = 32;
   let timer = 0, sx = 0, sy = 0, lx = 0, ly = 0, selecting = false, dragged = false, ours = false;
 
@@ -25,10 +26,10 @@
 
   addEventListener('touchstart', (e) => {
     reset(); ours = false;
-    if (e.touches.length !== 1 || !inArea(e.target)) return;
+    if (e.touches.length !== 1 || !inArea(e.target)) { L('ts-skip:' + (e.target?.id || e.target?.tagName)); return; }
     const t = e.touches[0]; sx = lx = t.clientX; sy = ly = t.clientY;
     timer = setTimeout(() => {
-      timer = 0; selecting = true; ours = true;
+      timer = 0; selecting = true; ours = true; L('long@' + Math.round(sx) + ',' + Math.round(sy));
       try { navigator.vibrate?.(12); } catch {}
       mouse('mousedown', sx, sy);
       mouse('mousemove', sx, sy);
@@ -39,7 +40,7 @@
     if (e.touches.length !== 1) { if (selecting) { mouse('mouseup', lx, ly); } reset(); return; }
     const t = e.touches[0];
     if (!selecting) {
-      if (timer && Math.hypot(t.clientX - sx, t.clientY - sy) > SLOP) { clearTimeout(timer); timer = 0; } // 끌어서 넘기는 중
+      if (timer && Math.hypot(t.clientX - sx, t.clientY - sy) > SLOP) { clearTimeout(timer); timer = 0; L('scroll'); } // 끌어서 넘기는 중
       return;
     }
     e.preventDefault(); e.stopPropagation();
@@ -57,7 +58,7 @@
     if (timer) { clearTimeout(timer); timer = 0; }
     if (!selecting) return;
     e.preventDefault(); e.stopPropagation();
-    mouse('mouseup', lx, ly);
+    mouse('mouseup', lx, ly); L('up' + (dragged ? '-drag' : '-word'));
     if (!dragged) { // 길게 눌렀다 뗌 → 그 낱말 잡기(한 칸 오른쪽 → 낱말 처음 → 낱말 끝까지 블록)
       key('ArrowRight'); key('ArrowLeft', { ctrlKey: true }); key('ArrowRight', { ctrlKey: true, shiftKey: true });
     }

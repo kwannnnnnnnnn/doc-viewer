@@ -1,6 +1,6 @@
 // 안드로이드 에뮬레이터에서 실제 앱(디버그판)으로 형식마다 열기 → 고치기 → 💾 저장 → 📤 공유를 해 보고
 // 화면 캡처·저장된 파일·기록을 device-out/에 남긴다. (GitHub Actions device-test.yml이 실행)
-// 손가락 동작은 adb input(실제 터치 신호)으로, 글자 입력은 adb input text(영문)와 CDP 입력기 흉내(한글)로 한다.
+// 손가락 동작은 adb input(실제 터치 신호)으로, 글자 입력은 adb input text(영문)와 시험 키보드(device-test/ime, 한글 조합)로 한다.
 import { _android as android } from 'playwright';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +13,8 @@ const results = [];
 const result = (file, step, ok, note = '') => { results.push({ file, step, ok, note }); log(`${ok ? 'OK ' : 'NG '} [${file}] ${step} ${note}`); };
 
 const [dev] = await android.devices();
-const sh = async (c) => (await dev.shell(c)).toString();
+// 한글이 든 명령은 adb 프로그램으로(플레이라이트 셸은 한글 길이를 잘못 세어 명령 끝이 잘린다)
+const sh = async (c) => (/[^\x00-\x7f]/.test(c) ? execFileSync('adb', ['shell', c], { encoding: 'utf8' }) : (await dev.shell(c)).toString());
 let shotN = 0;
 const shot = async (name) => { const f = `${OUT}/${String(++shotN).padStart(2, '0')}_${name}.png`; await dev.screenshot({ path: f }); return f; };
 
@@ -23,7 +24,10 @@ await sh(`am start -n ${PKG}/.MainActivity`);
 const wv = await dev.webView({ pkg: PKG }, { timeout: 60000 });
 const page = await wv.page();
 await page.waitForFunction(() => !!window.__docViewer, null, { timeout: 60000 });
-const cdp = await page.context().newCDPSession(page);
+let lastDialog = null;
+page.on('dialog', async (d) => { lastDialog = d.message(); log('  [묻는 창]', d.message().replace(/\n/g, ' ')); try { await (d.message().includes('칠한 것을') ? d.accept() : d.dismiss()); } catch {} });
+page.on('console', (m) => { if (/error|warn/.test(m.type())) log('  [콘솔]', m.type(), m.text().slice(0, 300)); });
+page.on('pageerror', (e) => log('  [오류]', String(e).slice(0, 300)));
 const view = await page.evaluate(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ua: navigator.userAgent, ver: document.body.innerText.match(/판 v\d+[^\n]*/)?.[0] }));
 // 웹 화면이 휴대폰 화면 어디에 있는지(위 상태 표시줄 등)
 let off = { x: 0, y: 0 };
@@ -56,15 +60,27 @@ async function waitToast(re, ms = 20000) {
   while (Date.now() - t0 < ms) { const t = await toasts(); const hit = t.find((x) => re.test(x)); if (hit) return hit; await sleep(300); }
   return null;
 }
-// 한글 입력기 흉내: 낱자가 조합되다가 확정되는 과정(삼성·구글 키보드와 같은 composition 이벤트)
+// 한글 입력: 시험 키보드에 삼성·지보드와 같은 순서(조합 중 글자 바꾸기 → 확정)를 보낸다
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ', JONG = ' ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ';
+const syl = (c, v, j = 0) => String.fromCharCode(0xac00 + c * 588 + v * 28 + j);
+function imeSteps(word) {
+  const S = [...word].map((ch) => { const n = ch.charCodeAt(0) - 0xac00; return { c: Math.floor(n / 588), v: Math.floor((n % 588) / 28), j: n % 28 }; });
+  const out = []; let moved = false;
+  S.forEach((x, i) => {
+    if (!moved) out.push('C:' + CHO[x.c]);
+    out.push('C:' + syl(x.c, x.v)); if (x.j) out.push('C:' + syl(x.c, x.v, x.j));
+    const n = S[i + 1]; moved = false;
+    if (!n) { out.push('M:' + syl(x.c, x.v, x.j)); return; }
+    const asJong = JONG.indexOf(CHO[n.c]);
+    if (!x.j && asJong > 0) { out.push('C:' + syl(x.c, x.v, asJong), 'M:' + syl(x.c, x.v)); moved = true; } // 받침으로 붙었다가 다음 모음에 넘어감(시+ㅎ → 싷 → 시/허)
+    else out.push('M:' + syl(x.c, x.v, x.j));
+  });
+  return out;
+}
 async function typeKorean(word) {
-  for (const ch of word) {
-    const code = ch.charCodeAt(0) - 0xac00, cho = Math.floor(code / 588), jung = Math.floor((code % 588) / 28), jong = code % 28;
-    const steps = [String.fromCharCode(0x1100 + cho) /* 첫소리 */, String.fromCharCode(0xac00 + cho * 588 + jung * 28)];
-    if (jong) steps.push(ch);
-    for (const s of steps) { await cdp.send('Input.imeSetComposition', { text: s, selectionStart: 1, selectionEnd: 1 }); await sleep(80); }
-    await cdp.send('Input.insertText', { text: ch }); await sleep(80);
-  }
+  const steps = imeSteps(word);
+  await sh(`am broadcast -a kr.mydoc.testime.TYPE --es steps '${steps.join('|')}' --ei gap 110`);
+  await sleep(steps.length * 110 + 600);
 }
 
 // ── 파일 열기: 파일 앱·카톡의 「열기」와 같은 VIEW 신호(또는 「공유」 SEND) ──
@@ -74,11 +90,10 @@ async function contentUri(name) {
   for (let i = 0; i < 12; i++) {
     const q = await sh(`content query --uri content://media/external/file --projection _id --where "_display_name='${name}'"`);
     const id = q.match(/_id=(\d+)/)?.[1]; if (id) return `content://media/external/file/${id}`;
-    if (i === 0) log('미디어 목록 조회:', q.trim().slice(0, 200));
+    if (i === 0 && !/Row|No result/.test(q)) log('미디어 목록 조회:', q.trim().slice(0, 200));
     // 미디어 목록에 넣어 달라고 요청(판마다 되는 방법이 달라 몇 가지)
     if (i === 2) log(await sh(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://${dst}"`));
     if (i === 4) log(await sh(`content call --uri content://media --method scan_file --arg "${dst}"`));
-    if (i === 6) log(await sh(`cmd media.provider scan ${dst} 2>&1 || true`));
     await sleep(1000);
   }
   return null;
@@ -137,7 +152,9 @@ async function openFile(name, mime, how = 'VIEW') {
 async function saveAndPull(name, saveAs = name) {
   await page.evaluate(() => { window.__t = []; });
   await tapSel('#btnSave');
-  const t = await waitToast(/저장했어요|저장하지 못/, 60000);
+  const t0 = Date.now();
+  const t = await waitToast(/저장했어요|저장하지 못|꺼내지 못|불러오는 중/, 130000);
+  log(`  저장 알림까지 ${Date.now() - t0}ms`);
   const ok = !!t && /저장했어요/.test(t);
   const savedName = t?.match(/「(.+?)」/)?.[1] || saveAs;
   let size = 0;
@@ -290,7 +307,14 @@ async function testHwp(f, mime) {
   await shot(`${f}_편집기`);
   if (fr) {
     const fo = await frameOffset(fr);
-    const pg = await fr.evaluate(() => { const c = document.querySelector('#scroll-container canvas') || document.querySelector('#scroll-container'); const r = c.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
+    // 문서 쪽 그림 자리(자리 잡을 때까지 두 번 재서 같으면)
+    let pg = null;
+    for (let k = 0; k < 20; k++) {
+      const m = await fr.evaluate(() => { const sc = document.querySelector('#scroll-container'); const c = sc?.querySelector('canvas'); if (!c) return null; const r = c.getBoundingClientRect(), s = sc.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, st: s.top }; });
+      if (m && pg && m.y === pg.y && m.h === pg.h && m.h > 100 && m.y >= m.st - 5) break;
+      pg = m; await sleep(500);
+    }
+    log('  쪽 자리', pg, '틀 자리', fo);
     // 첫 줄(제목) 근처를 길게 눌렀다 오른쪽으로 끌기 = 블록 지정
     const sx = fo.x + pg.x + pg.w * 0.2, sy = fo.y + pg.y + pg.h * 0.085, ex = fo.x + pg.x + pg.w * 0.6;
     const [a, b] = P(sx, sy), [c] = P(ex, sy);
@@ -299,7 +323,8 @@ async function testHwp(f, mime) {
     await sh(`input motionevent UP ${c} ${b}`); await sleep(900);
     const sel = await page.evaluate(async () => { try { return await window.__docViewer.editor.getSelectionContext(); } catch (e) { return { err: e.message }; } });
     await shot(`${f}_블록지정`);
-    result(f, '손가락으로 블록 지정', !!(sel?.hasSelection || sel?.selection?.hasSelection || (sel?.selectedText || sel?.text || '').length), JSON.stringify(sel).slice(0, 200));
+    const tlog = await fr.evaluate(() => (window.__dtsLog || []).join(' '));
+    result(f, '손가락으로 블록 지정', sel?.collapsed === false || !!(sel?.hasSelection || (sel?.selectedText || '').length), JSON.stringify(sel).slice(0, 160) + ' | ' + tlog.slice(-200));
     await sh('input keyevent KEYCODE_ESCAPE'); await sleep(600); // 편집기 메뉴 닫기(뒤로 키는 앱이 받으므로 쓰지 않음)
     // 같은 자리 짧게 눌러 커서 → 글자 넣기(영문 키 + 한글 입력기)
     await sh(`input tap ${a} ${b}`); await sleep(900);
@@ -310,13 +335,15 @@ async function testHwp(f, mime) {
     result(f, '편집기에 글자 넣기(고친 표시)', dirty === true, `isDirty=${dirty}`);
     await shot(`${f}_글자넣은후`);
   }
-  // 뒤로 → 저장 안 했으면 물어보는지
-  await sh('input keyevent KEYCODE_BACK'); await sleep(1200);
-  let asked = false;
-  try { await sh('uiautomator dump /sdcard/ui.xml'); const xml = await sh('cat /sdcard/ui.xml'); asked = /android:id\/button1|확인|취소|OK|Cancel/.test(xml) && /저장|고친/.test(xml); } catch {}
+  // 뒤로 → 저장 안 했으면 물어보는지(키보드가 떠 있으면 첫 뒤로는 키보드만 내리므로 먼저 내림)
+  await sh('input keyevent KEYCODE_ESCAPE'); await sleep(300);
+  for (const fr2 of page.frames()) { try { await fr2.evaluate(() => document.activeElement?.blur?.()); } catch {} }
+  await sleep(600);
+  lastDialog = null;
+  await sh('input keyevent KEYCODE_BACK'); await sleep(1500);
   await shot(`${f}_뒤로누름`);
-  result(f, '저장 안 하고 뒤로 → 물어봄', asked);
-  if (asked) { await sh('input keyevent KEYCODE_BACK'); await sleep(800); } // 물음 닫기(남아 있기)
+  const still = await page.evaluate(() => !!window.__docViewer.file);
+  result(f, '저장 안 하고 뒤로 → 물어봄(남아 있기 고름)', !!lastDialog && /저장/.test(lastDialog) && still, lastDialog || '묻지 않음');
   await saveAndPull(f);
   await shareCheck(f);
   await page.evaluate(() => { window.__docViewer.dirty = false; });

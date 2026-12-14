@@ -1,0 +1,17 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath 'com.android.tools.build:gradle:9.4.1' }
+}
+apply plugin: 'com.android.application'
+repositories { google(); mavenCentral() }
+android {
+    namespace = 'kr.mydoc.testime'
+    compileSdk = 37
+    defaultConfig {
+        applicationId = 'kr.mydoc.testime'
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = '1'
+    }
+}

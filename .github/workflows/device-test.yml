@@ -37,6 +37,9 @@ jobs:
       - name: 디버그 APK 만들기
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - name: 시험 키보드 만들기
+        working-directory: device-test/ime
+        run: ../../android/gradlew assembleDebug --no-daemon
       - name: KVM 켜기
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
