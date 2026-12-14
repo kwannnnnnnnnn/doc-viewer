@@ -1,0 +1,64 @@
+name: 폰 시험(에뮬레이터)
+# 안드로이드 가상 폰에 디버그 앱을 깔고 시험용 가짜 문서로 열기·고치기·저장·공유를 해 본다(손으로 실행).
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: '시험할 것(pdf,제한pdf,docx,xlsx,pptx,hwp,hwpx 중 쉼표로, 비우면 전부)'
+        required: false
+        default: ''
+      api:
+        description: '안드로이드 API(36=안드로이드 16)'
+        required: false
+        default: '36'
+
+concurrency:
+  group: device-test
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: 부품 받기
+        run: npm ci --ignore-scripts && npm i --no-save --ignore-scripts playwright@1.66.0
+      - name: 화면 파일 넣기
+        run: node scripts/build-www.mjs && npx cap sync android
+      - name: 디버그 APK 만들기
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - name: KVM 켜기
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: 가상 폰에서 시험
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ONLY: ${{ inputs.only }}
+        with:
+          api-level: ${{ inputs.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: bash device-test/run.sh
+      - name: 결과 올리기
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-out
+          path: device-out
+          retention-days: 7

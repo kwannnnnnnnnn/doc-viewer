@@ -1,0 +1,318 @@
+// 안드로이드 에뮬레이터에서 실제 앱(디버그판)으로 형식마다 열기 → 고치기 → 💾 저장 → 📤 공유를 해 보고
+// 화면 캡처·저장된 파일·기록을 device-out/에 남긴다. (GitHub Actions device-test.yml이 실행)
+// 손가락 동작은 adb input(실제 터치 신호)으로, 글자 입력은 adb input text(영문)와 CDP 입력기 흉내(한글)로 한다.
+import { _android as android } from 'playwright';
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+
+const OUT = 'device-out', PKG = 'kr.mydoc.viewer', FILES = 'device-test/files';
+fs.mkdirSync(`${OUT}/saved`, { recursive: true });
+const log = (...a) => { const s = a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '); console.log(s); fs.appendFileSync(`${OUT}/log.txt`, s + '\n'); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+const result = (file, step, ok, note = '') => { results.push({ file, step, ok, note }); log(`${ok ? 'OK ' : 'NG '} [${file}] ${step} ${note}`); };
+
+const [dev] = await android.devices();
+const sh = async (c) => (await dev.shell(c)).toString();
+let shotN = 0;
+const shot = async (name) => { const f = `${OUT}/${String(++shotN).padStart(2, '0')}_${name}.png`; await dev.screenshot({ path: f }); return f; };
+
+// ── 앱 켜고 웹 화면 잡기 ──
+await sh(`am force-stop ${PKG}`);
+await sh(`am start -n ${PKG}/.MainActivity`);
+const wv = await dev.webView({ pkg: PKG }, { timeout: 60000 });
+const page = await wv.page();
+await page.waitForFunction(() => !!window.__docViewer, null, { timeout: 60000 });
+const cdp = await page.context().newCDPSession(page);
+const view = await page.evaluate(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ua: navigator.userAgent, ver: document.body.innerText.match(/판 v\d+[^\n]*/)?.[0] }));
+// 웹 화면이 휴대폰 화면 어디에 있는지(위 상태 표시줄 등)
+let off = { x: 0, y: 0 };
+try {
+  await sh('uiautomator dump /sdcard/ui.xml');
+  const xml = await sh('cat /sdcard/ui.xml');
+  const m = xml.match(/class="android\.webkit\.WebView"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+  if (m) off = { x: +m[1], y: +m[2] };
+} catch {}
+log('화면', view, '웹 화면 위치', off, (await sh('wm size')).trim(), (await sh('wm density')).trim());
+await shot('첫화면');
+
+// CSS 좌표 → 휴대폰 화면 좌표
+const P = (x, y) => [Math.round(off.x + x * view.dpr), Math.round(off.y + y * view.dpr)];
+async function rectOf(sel, frame = page) {
+  return frame.evaluate((s) => { const e = typeof s === 'string' ? document.querySelector(s) : null; if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; }, sel);
+}
+async function frameOffset(frame) {
+  const el = await frame.frameElement(); const b = await el.boundingBox(); return { x: b.x, y: b.y };
+}
+async function tapCss(x, y) { const [a, b] = P(x, y); await sh(`input tap ${a} ${b}`); }
+async function tapSel(sel) { const r = await rectOf(sel); if (!r) throw new Error('없는 단추 ' + sel); await tapCss(r.x + r.w / 2, r.y + r.h / 2); }
+async function toasts() { return page.evaluate(() => (window.__t || []).slice()); }
+await page.evaluate(() => {
+  window.__t = []; const t = document.getElementById('toast');
+  new MutationObserver(() => { if (!t.hidden && t.textContent) window.__t.push(t.textContent); }).observe(t, { attributes: true, childList: true, characterData: true, subtree: true });
+});
+async function waitToast(re, ms = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { const t = await toasts(); const hit = t.find((x) => re.test(x)); if (hit) return hit; await sleep(300); }
+  return null;
+}
+// 한글 입력기 흉내: 낱자가 조합되다가 확정되는 과정(삼성·구글 키보드와 같은 composition 이벤트)
+async function typeKorean(word) {
+  for (const ch of word) {
+    const code = ch.charCodeAt(0) - 0xac00, cho = Math.floor(code / 588), jung = Math.floor((code % 588) / 28), jong = code % 28;
+    const steps = [String.fromCharCode(0x1100 + cho) /* 첫소리 */, String.fromCharCode(0xac00 + cho * 588 + jung * 28)];
+    if (jong) steps.push(ch);
+    for (const s of steps) { await cdp.send('Input.imeSetComposition', { text: s, selectionStart: 1, selectionEnd: 1 }); await sleep(80); }
+    await cdp.send('Input.insertText', { text: ch }); await sleep(80);
+  }
+}
+
+// ── 파일 열기: 파일 앱·카톡의 「열기」와 같은 VIEW 신호(또는 「공유」 SEND) ──
+await sh('mkdir -p /sdcard/Documents/dt');
+async function contentUri(name) {
+  for (let i = 0; i < 15; i++) {
+    const q = await sh(`content query --uri content://media/external/file --projection _id --where "_display_name='${name}'"`);
+    const id = q.match(/_id=(\d+)/)?.[1]; if (id) return `content://media/external/file/${id}`;
+    await sleep(1000);
+  }
+  return null;
+}
+async function waitOpened(ms = 60000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const r = await page.evaluate(() => {
+      const s = window.__docViewer, k = s.kind;
+      const bad = (window.__t || []).find((x) => /못|없는|열 수/.test(x));
+      if (bad) return 'fail:' + bad;
+      if (k === 'pdf') return document.querySelectorAll('#pdfPages .page canvas').length ? 'ok' : '';
+      if (k === 'hwp' || k === 'hwpx') return document.querySelectorAll('#hwpPages .hpage svg').length ? 'ok' : '';
+      if (k === 'docx') return document.querySelector('#officeBody section.docx') ? 'ok' : '';
+      if (k === 'xlsx') return document.querySelector('#officeBody table') ? 'ok' : '';
+      if (k === 'pptx') return document.querySelector('#officeBody .pptx-box')?.style.zoom ? 'ok' : '';
+      return '';
+    });
+    if (r) return r;
+    await sleep(400);
+  }
+  return 'timeout';
+}
+async function openFile(name, mime, how = 'VIEW') {
+  await page.evaluate(() => { window.__t = []; const s = window.__docViewer; s.dirty = false; });
+  await dev.push(fs.readFileSync(`${FILES}/${name}`), `/sdcard/Documents/dt/${name}`);
+  const uri = await contentUri(name);
+  if (!uri) { result(name, '열기', false, '미디어 목록에 안 잡힘'); return false; }
+  const intent = how === 'SEND'
+    ? `am start -a android.intent.action.SEND -t ${mime} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`
+    : `am start -a android.intent.action.VIEW -d ${uri} -t ${mime} --grant-read-uri-permission -n ${PKG}/.MainActivity`;
+  log((await sh(intent)).trim());
+  const t0 = Date.now(); const r = await waitOpened();
+  result(name, `열기(${how === 'SEND' ? '공유로 받기' : '열기'})`, r === 'ok', `${r} ${Date.now() - t0}ms`);
+  await sleep(1200);
+  return r === 'ok';
+}
+
+// ── 저장·공유 ──
+async function saveAndPull(name, saveAs = name) {
+  await page.evaluate(() => { window.__t = []; });
+  await tapSel('#btnSave');
+  const t = await waitToast(/저장했어요|저장하지 못/, 60000);
+  const ok = !!t && /저장했어요/.test(t);
+  const savedName = t?.match(/「(.+?)」/)?.[1] || saveAs;
+  let size = 0;
+  try {
+    execFileSync('adb', ['pull', `/sdcard/Download/${savedName}`, `${OUT}/saved/${savedName}`]);
+    size = fs.statSync(`${OUT}/saved/${savedName}`).size;
+  } catch (e) { log('pull 실패', savedName, String(e).slice(0, 200)); }
+  result(name, '💾 저장', ok && size > 0, `${t || '알림 없음'} / 받은 크기 ${size}B`);
+  await shot(`${name}_저장`);
+  return savedName;
+}
+async function shareCheck(name) {
+  await page.evaluate(() => { window.__t = []; });
+  await tapSel('#btnShare');
+  let found = false, pkg = '', xml = '';
+  for (let i = 0; i < 20 && !found; i++) {
+    await sleep(700);
+    try { await sh('uiautomator dump /sdcard/ui.xml'); xml = await sh('cat /sdcard/ui.xml'); } catch { continue; }
+    pkg = xml.match(/package="([^"]+)"/)?.[1] || '';
+    found = /intentresolver|android:id\/resolver|chooser|Share|공유/i.test(xml) && pkg !== PKG;
+  }
+  await shot(`${name}_공유창`);
+  const err = (await toasts()).find((x) => /공유하지 못/.test(x));
+  result(name, '📤 공유 창', found && !err, `${pkg}${err ? ' ' + err : ''}`);
+  await sh('input keyevent KEYCODE_BACK'); await sleep(1200);
+  // 공유 창이 닫혔는지(앱으로 돌아왔는지)
+  const top = (await sh('dumpsys activity activities | grep -m1 -E "topResumedActivity|mResumedActivity"')).trim();
+  if (!top.includes(PKG)) { await sh(`am start -n ${PKG}/.MainActivity`); await sleep(1500); }
+}
+async function leaveToHome() {
+  await page.evaluate(() => { const s = window.__docViewer; s.dirty = false; if (s.drawPending) s.drawPending.cancel(); });
+  await page.evaluate(() => document.getElementById('btnHome')?.click());
+  await sleep(800);
+}
+async function menu(label) {
+  await tapSel('#btnMenu'); await sleep(500);
+  const ok = await page.evaluate((l) => { const b = [...document.querySelectorAll('#menuList button')].find((x) => x.textContent.includes(l)); if (b) { b.click(); return true; } document.getElementById('menu').click(); return false; }, label);
+  await sleep(600);
+  return ok;
+}
+
+// ════════ 1. PDF: 보기·글자 고르기·형광펜·저장·공유 ════════
+async function testPdf() {
+  const f = '시험_계획.pdf';
+  if (!await openFile(f, 'application/pdf')) return;
+  await shot('pdf_보기');
+  // 형광펜: 실제 손가락으로 문지르기
+  if (await menu('형광펜')) {
+    const r = await rectOf('#pdfPages .page');
+    const [x1, y1] = P(r.x + r.w * 0.15, r.y + r.h * 0.2), [x2] = P(r.x + r.w * 0.75, 0);
+    await sh(`input swipe ${x1} ${y1} ${x2} ${y1} 700`);
+    await shot('pdf_형광펜칠함');
+    await tapSel('#drawOk');
+    const t = await waitToast(/넣었어요|못/, 20000);
+    result(f, '형광펜 넣기', !!t && /넣었어요/.test(t), t || '');
+  } else result(f, '형광펜 메뉴', false);
+  await sleep(1500); await shot('pdf_형광펜후');
+  const saved = await saveAndPull(f);
+  await shareCheck(f);
+  await leaveToHome();
+  return saved;
+}
+// 편집 제한 PDF: 카톡 「공유 → 문서뷰어」 길로 받기 → 쪽 돌리기 → 저장
+async function testRestrictedPdf() {
+  const f = '시험_제한.pdf';
+  if (!await openFile(f, 'application/pdf', 'SEND')) return;
+  if (await menu('이 쪽 돌리기')) {
+    const t = await waitToast(/돌렸어요|고칠 수 없|못/, 60000);
+    result(f, '편집 제한 PDF 쪽 돌리기', !!t && /돌렸어요/.test(t), t || '');
+  }
+  await sleep(1500); await shot('제한pdf_돌린후');
+  await saveAndPull(f);
+  await leaveToHome();
+}
+
+// ════════ 2. 워드: 보기·문단 고치기(영문 키 + 한글 입력기)·저장·공유 ════════
+async function testDocx() {
+  const f = '시험_계획.docx';
+  if (!await openFile(f, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')) return;
+  await shot('docx_보기');
+  if (!await menu('고치기')) { result(f, '고치기 메뉴', false); return; }
+  await sleep(800); await shot('docx_고치기화면');
+  // 둘째 문단 끝을 손가락으로 눌러 커서 → 키보드로 글자 넣기
+  const r = await page.evaluate(() => { const d = [...document.querySelectorAll('.docedit .para')].filter((x) => x.textContent.trim())[1]; d.scrollIntoView({ block: 'center' }); const b = d.getBoundingClientRect(); return { x: b.right - 6, y: b.top + b.height / 2 }; });
+  await sleep(400); await tapCss(r.x, r.y); await sleep(1200);
+  await sh('input keyevent KEYCODE_MOVE_END');
+  await sh('input text "_PHONE_"'); await sleep(300);
+  await typeKorean('폰시험'); await sleep(600);
+  const now = await page.evaluate(() => [...document.querySelectorAll('.docedit .para')].filter((x) => x.textContent.trim())[1].innerText);
+  result(f, '문단에 글자 넣기', /_PHONE_/.test(now) && /폰시험/.test(now), now.slice(-40));
+  await shot('docx_고친후');
+  await saveAndPull(f);
+  await shareCheck(f);
+  await leaveToHome();
+}
+
+// ════════ 3. 엑셀: 보기·칸 고치기·수식 칸 잠금·저장·공유 ════════
+async function testXlsx() {
+  const f = '시험_예산.xlsx';
+  if (!await openFile(f, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')) return;
+  await shot('xlsx_보기');
+  if (!await menu('고치기')) { result(f, '고치기 메뉴', false); return; }
+  await sleep(600);
+  const fx = await page.evaluate(() => ({ D3: document.querySelector('td[id$="-D3"]')?.className, edit: document.querySelector('td[id$="-D3"]')?.isContentEditable }));
+  result(f, '수식 칸 잠금(D3)', /fx/.test(fx.D3 || '') && !fx.edit, JSON.stringify(fx));
+  // B3(30000) 칸을 눌러 끝에 1 붙이기 → 300001
+  const r = await rectOf('td[id$="-B3"]');
+  await tapCss(r.x + r.w - 4, r.y + r.h / 2); await sleep(1000);
+  await sh('input keyevent KEYCODE_MOVE_END'); await sh('input text "1"'); await sleep(300);
+  // A5 칸 글자를 한글로 바꾸기: 끝에 붙이기
+  const r2 = await rectOf('td[id$="-A5"]');
+  await tapCss(r2.x + r2.w - 4, r2.y + r2.h / 2); await sleep(800);
+  await sh('input keyevent KEYCODE_MOVE_END'); await typeKorean('추가'); await sleep(400);
+  const v = await page.evaluate(() => ({ B3: document.querySelector('td[id$="-B3"]').innerText, A5: document.querySelector('td[id$="-A5"]').innerText, edits: window.__docViewer.xlEdits?.size }));
+  result(f, '칸 고치기', /300001|30,0001/.test(v.B3.replace(/,/g, '')) && /추가/.test(v.A5), JSON.stringify(v));
+  await shot('xlsx_고친후');
+  await saveAndPull(f);
+  await shareCheck(f);
+  await leaveToHome();
+}
+
+// ════════ 4. PPT: 보기·저장·공유(고치기 없음) ════════
+async function testPptx() {
+  const f = '시험_발표.pptx';
+  if (!await openFile(f, 'application/vnd.openxmlformats-officedocument.presentationml.presentation')) return;
+  await shot('pptx_보기1');
+  const info = await page.evaluate(() => { const b = document.getElementById('officeBody'); return { sw: b.scrollWidth, cw: b.clientWidth, slides: b.querySelectorAll('.pptx-preview-slide-wrapper, .slide-wrapper, section').length }; });
+  result(f, '화면 폭에 맞음', info.sw <= info.cw + 2, JSON.stringify(info));
+  await page.evaluate(() => { const b = document.getElementById('officeBody'); b.scrollTop = b.scrollHeight * 0.6; }); await sleep(600);
+  await shot('pptx_보기2');
+  await saveAndPull(f);
+  await shareCheck(f);
+  await leaveToHome();
+}
+
+// ════════ 5. 한글: 보기·편집기·손가락 블록 지정·글자 넣기·저장·공유 ════════
+async function testHwp(f, mime) {
+  if (!await openFile(f, mime)) return;
+  await shot(`${f}_보기`);
+  await tapSel('#btnEdit');
+  const t0 = Date.now();
+  let ready = false;
+  while (Date.now() - t0 < 150000) { ready = await page.evaluate(() => !!window.__docViewer.editorReady); if (ready) break; await sleep(1000); }
+  result(f, '편집기 열림', ready, `${Date.now() - t0}ms ${(await toasts()).slice(-2).join(' / ')}`);
+  if (!ready) { await shot(`${f}_편집기실패`); await leaveToHome(); return; }
+  await sleep(2500);
+  const fr = page.frames().find((x) => x.url().includes('edwardkim.github.io'));
+  const injected = fr ? await fr.evaluate(() => !!window.__docTouchSelect) : false;
+  result(f, '손가락 블록 도우미 들어감', injected, fr ? fr.url() : '편집기 틀 못 찾음');
+  await shot(`${f}_편집기`);
+  if (fr) {
+    const fo = await frameOffset(fr);
+    const pg = await fr.evaluate(() => { const c = document.querySelector('#scroll-container canvas') || document.querySelector('#scroll-container'); const r = c.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
+    // 첫 줄(제목) 근처를 길게 눌렀다 오른쪽으로 끌기 = 블록 지정
+    const sx = fo.x + pg.x + pg.w * 0.2, sy = fo.y + pg.y + pg.h * 0.085, ex = fo.x + pg.x + pg.w * 0.6;
+    const [a, b] = P(sx, sy), [c] = P(ex, sy);
+    await sh(`input motionevent DOWN ${a} ${b}`); await sleep(700);
+    for (let k = 1; k <= 6; k++) { await sh(`input motionevent MOVE ${Math.round(a + (c - a) * k / 6)} ${b}`); await sleep(60); }
+    await sh(`input motionevent UP ${c} ${b}`); await sleep(900);
+    const sel = await page.evaluate(async () => { try { return await window.__docViewer.editor.getSelectionContext(); } catch (e) { return { err: e.message }; } });
+    await shot(`${f}_블록지정`);
+    result(f, '손가락으로 블록 지정', !!(sel?.hasSelection || sel?.selection?.hasSelection || (sel?.selectedText || sel?.text || '').length), JSON.stringify(sel).slice(0, 200));
+    await sh('input keyevent KEYCODE_ESCAPE'); await sleep(600); // 편집기 메뉴 닫기(뒤로 키는 앱이 받으므로 쓰지 않음)
+    // 같은 자리 짧게 눌러 커서 → 글자 넣기(영문 키 + 한글 입력기)
+    await sh(`input tap ${a} ${b}`); await sleep(900);
+    await sh('input keyevent KEYCODE_MOVE_END');
+    await sh('input text "_PHONE_"'); await sleep(400);
+    await typeKorean('폰시험'); await sleep(800);
+    const dirty = await page.evaluate(async () => { try { return (await window.__docViewer.editor.commands.context()).isDirty; } catch { return null; } });
+    result(f, '편집기에 글자 넣기(고친 표시)', dirty === true, `isDirty=${dirty}`);
+    await shot(`${f}_글자넣은후`);
+  }
+  // 뒤로 → 저장 안 했으면 물어보는지
+  await sh('input keyevent KEYCODE_BACK'); await sleep(1200);
+  let asked = false;
+  try { await sh('uiautomator dump /sdcard/ui.xml'); const xml = await sh('cat /sdcard/ui.xml'); asked = /android:id\/button1|확인|취소|OK|Cancel/.test(xml) && /저장|고친/.test(xml); } catch {}
+  await shot(`${f}_뒤로누름`);
+  result(f, '저장 안 하고 뒤로 → 물어봄', asked);
+  if (asked) { await sh('input keyevent KEYCODE_BACK'); await sleep(800); } // 물음 닫기(남아 있기)
+  await saveAndPull(f);
+  await shareCheck(f);
+  await page.evaluate(() => { window.__docViewer.dirty = false; });
+  await leaveToHome();
+}
+
+const tests = [
+  ['pdf', testPdf], ['제한pdf', testRestrictedPdf], ['docx', testDocx], ['xlsx', testXlsx], ['pptx', testPptx],
+  ['hwp', () => testHwp('시험_보고.hwp', 'application/x-hwp')], ['hwpx', () => testHwp('시험_보고.hwpx', 'application/hwp+zip')],
+];
+const only = process.env.ONLY ? process.env.ONLY.split(',') : null;
+for (const [name, fn] of tests) {
+  if (only && !only.includes(name)) continue;
+  try { await fn(); } catch (e) { result(name, '시험 도중 오류', false, String(e?.stack || e).slice(0, 400)); try { await shot(`${name}_오류`); } catch {} try { await leaveToHome(); } catch {} }
+}
+fs.writeFileSync(`${OUT}/results.json`, JSON.stringify({ view, results }, null, 1));
+const ng = results.filter((r) => !r.ok);
+log(`\n끝: ${results.length}개 중 실패 ${ng.length}개`);
+for (const r of ng) log(' NG', r.file, r.step, r.note);
+await dev.close();
+process.exit(0);
