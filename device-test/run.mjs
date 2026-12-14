@@ -25,7 +25,8 @@ const wv = await dev.webView({ pkg: PKG }, { timeout: 60000 });
 const page = await wv.page();
 await page.waitForFunction(() => !!window.__docViewer, null, { timeout: 60000 });
 let lastDialog = null;
-page.on('dialog', async (d) => { lastDialog = d.message(); log('  [묻는 창]', d.message().replace(/\n/g, ' ')); try { await (d.message().includes('칠한 것을') ? d.accept() : d.dismiss()); } catch {} });
+// 묻는 창(confirm)은 앱(Capacitor)이 휴대폰 창으로 띄운다 → 여기서 답하지 않고(답하면 휴대폰 창이 화면에 남음) 사람처럼 단추를 누른다
+page.on('dialog', (d) => { lastDialog = d.message(); log('  [묻는 창]', d.message().replace(/\n/g, ' ')); });
 page.on('console', (m) => { if (/error|warn/.test(m.type())) log('  [콘솔]', m.type(), m.text().slice(0, 300)); });
 page.on('pageerror', (e) => log('  [오류]', String(e).slice(0, 300)));
 const view = await page.evaluate(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ua: navigator.userAgent, ver: document.body.innerText.match(/판 v\d+[^\n]*/)?.[0] }));
@@ -37,6 +38,7 @@ try {
   const m = xml.match(/class="android\.webkit\.WebView"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
   if (m) off = { x: +m[1], y: +m[2] };
 } catch {}
+log('키보드', (await sh('settings get secure default_input_method')).trim());
 log('화면', view, '웹 화면 위치', off, (await sh('wm size')).trim(), (await sh('wm density')).trim());
 await shot('첫화면');
 
@@ -50,6 +52,19 @@ async function frameOffset(frame) {
 }
 async function tapCss(x, y) { const [a, b] = P(x, y); await sh(`input tap ${a} ${b}`); }
 async function tapSel(sel) { const r = await rectOf(sel); if (!r) throw new Error('없는 단추 ' + sel); await tapCss(r.x + r.w / 2, r.y + r.h / 2); }
+// 휴대폰 묻는 창 단추 누르기(ok=true → 확인, false → 취소). 창이 없으면 false
+async function answerDialog(ok, wait = 2500) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < wait) {
+    try {
+      await sh('uiautomator dump /sdcard/ui.xml'); const xml = await sh('cat /sdcard/ui.xml');
+      const m = xml.match(new RegExp(`resource-id="android:id/button${ok ? 1 : 2}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`));
+      if (m) { await sh(`input tap ${(+m[1] + +m[3]) >> 1} ${(+m[2] + +m[4]) >> 1}`); await sleep(700); return true; }
+    } catch {}
+    await sleep(300);
+  }
+  return false;
+}
 async function toasts() { return page.evaluate(() => (window.__t || []).slice()); }
 await page.evaluate(() => {
   window.__t = []; const t = document.getElementById('toast');
@@ -139,9 +154,10 @@ async function openFile(name, mime, how = 'VIEW') {
     await sleep(1200); return r === 'ok';
   }
   const intent = how === 'SEND'
-    ? `am start -a android.intent.action.SEND -t ${mime} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`
+    ? `am start -a android.intent.action.SEND -d ${uri} -t ${mime} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`
     : `am start -a android.intent.action.VIEW -d ${uri} -t ${mime} --grant-read-uri-permission -n ${PKG}/.MainActivity`;
   log((await sh(intent)).trim());
+  if (await answerDialog(true, 1200)) log('  새 파일 열기 묻는 창 → 확인');
   const t0 = Date.now(); const r = await waitOpened();
   result(name, `열기(${how === 'SEND' ? '공유로 받기' : '열기'})`, r === 'ok', `${r} ${Date.now() - t0}ms`);
   await sleep(1200);
@@ -186,8 +202,10 @@ async function shareCheck(name) {
 }
 async function leaveToHome() {
   await page.evaluate(() => { const s = window.__docViewer; s.dirty = false; if (s.drawPending) s.drawPending.cancel(); });
-  await page.evaluate(() => document.getElementById('btnHome')?.click());
-  await sleep(800);
+  await page.evaluate(() => { setTimeout(() => document.getElementById('btnHome')?.click(), 0); });
+  await sleep(600);
+  if (await answerDialog(true, 1500)) log('  나가기 묻는 창 → 확인');
+  await sleep(400);
 }
 async function menu(label) {
   await tapSel('#btnMenu'); await sleep(500);
@@ -342,7 +360,9 @@ async function testHwp(f, mime) {
   lastDialog = null;
   await sh('input keyevent KEYCODE_BACK'); await sleep(1500);
   await shot(`${f}_뒤로누름`);
+  const tapped = await answerDialog(false); // 「취소」= 남아 있기
   const still = await page.evaluate(() => !!window.__docViewer.file);
+  if (!tapped) log('  묻는 창 단추를 못 찾음');
   result(f, '저장 안 하고 뒤로 → 물어봄(남아 있기 고름)', !!lastDialog && /저장/.test(lastDialog) && still, lastDialog || '묻지 않음');
   await saveAndPull(f);
   await shareCheck(f);
