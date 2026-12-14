@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 앱 창 바탕: 웹 화면 부품이 옛 판(140 미만)이면 화면이 상태 표시줄 아래로 내려가 이 바탕이 보인다.
+     위 띠는 머리줄과 같은 파랑(흰 시계·배터리가 보이게), 나머지는 화면 바탕색. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><color android:color="#F1F5F9" /></item>
+    <item android:gravity="top|fill_horizontal" android:height="72dp"><color android:color="#2563EB" /></item>
+</layer-list>
