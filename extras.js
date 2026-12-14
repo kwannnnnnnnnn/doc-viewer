@@ -19,6 +19,7 @@ export function initExtras(api) {
   if (localStorage.getItem('night') === '1') document.body.classList.add('night');
   for (const id of ['pdfPages', 'hwpPages', 'officeBody']) {
     $(id).addEventListener('scroll', () => { clearTimeout(savePos.t); savePos.t = setTimeout(savePos, 400); }, { passive: true });
+    setupPinch($(id)); // 두 손가락 확대·축소
   }
 }
 
@@ -122,7 +123,30 @@ export async function restorePos() {
 }
 
 // ── 확대·밤 모드 ────────────────────────────────
-function zoomAll(f) {
+function setupPinch(box) {
+  let d0 = 0, f = 1, ox = 0, oy = 0;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  box.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 2 || $('drawBar') && !$('drawBar').hidden) return;
+    d0 = dist(e.touches); f = 1;
+    const r = box.getBoundingClientRect();
+    ox = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left; oy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top;
+    box.style.transformOrigin = `${ox}px ${oy}px`;
+  }, { passive: true });
+  box.addEventListener('touchmove', (e) => {
+    if (!d0 || e.touches.length !== 2) return;
+    e.preventDefault();
+    f = Math.min(3, Math.max(0.4, dist(e.touches) / d0));
+    box.style.transform = `scale(${f})`;
+  }, { passive: false });
+  const end = (e) => {
+    if (!d0 || e.touches.length >= 2) return;
+    d0 = 0; box.style.transform = ''; box.style.transformOrigin = '';
+    if (Math.abs(f - 1) > 0.06) zoomAll(f, true);
+  };
+  box.addEventListener('touchend', end); box.addEventListener('touchcancel', end);
+}
+function zoomAll(f, quiet) {
   const k = A.state.kind;
   if (k === 'pdf') { A.zoomPdf(f); return; }
   const box = scroller(), ratio = box.scrollTop / Math.max(1, box.scrollHeight);
@@ -135,7 +159,7 @@ function zoomAll(f) {
     inner.style.zoom = String(z);
   }
   box.scrollTop = ratio * box.scrollHeight; A.redraw();
-  A.toast(`${f > 1 ? '크게' : '작게'} 했어요.`, 1000);
+  if (!quiet) A.toast(`${f > 1 ? '크게' : '작게'} 했어요.`, 1000);
 }
 function toggleNight() {
   const on = document.body.classList.toggle('night');
@@ -171,13 +195,45 @@ function openFind() { $('findBar').hidden = false; $('findInput').focus(); $('fi
 function closeFind() { $('findBar').hidden = true; clearMarks(); F.hits = []; $('findCount').textContent = ''; }
 function clearMarks() {
   for (const m of document.querySelectorAll('mark.fm')) m.replaceWith(document.createTextNode(m.textContent));
+  for (const m of document.querySelectorAll('.fmspan, .fmchar, td.fmcell')) m.classList.remove('fmspan', 'fmchar', 'fmcell', 'on');
   $('officeBody').normalize();
+}
+// PDF(글자 층)·한글(글자마다 따로)에서 찾은 글자를 그 쪽 안에 표시
+async function markOnPage(i, q) {
+  for (const m of document.querySelectorAll('.fmspan, .fmchar')) m.classList.remove('fmspan', 'fmchar');
+  const pdf = A.state.kind === 'pdf', qn = q.replace(/\s+/g, '').toLowerCase();
+  for (let t = 0; t < 30; t++) {
+    const items = pageEls()[i]?.querySelectorAll(pdf ? '.textLayer span' : 'svg text');
+    if (items?.length) {
+      let str = '', map = [], first = null;
+      items.forEach((el, idx) => { for (const ch of el.textContent) { if (/\s/.test(ch)) continue; str += ch.toLowerCase(); map.push(idx); } });
+      for (let at = str.indexOf(qn); at >= 0; at = str.indexOf(qn, at + qn.length)) {
+        for (let j = at; j < at + qn.length; j++) { const el = items[map[j]]; el.classList.add(pdf ? 'fmspan' : 'fmchar'); first ??= el; }
+      }
+      first?.scrollIntoView({ block: 'center' });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 async function runFind() {
   const q = $('findInput').value.trim(); if (!q) return;
   clearMarks(); F.q = q; F.hits = []; F.i = -1;
   const k = A.state.kind;
-  if (k === 'xlsx' || k === 'docx' || k === 'pptx') {
+  if (k === 'xlsx' && A.state.xlWorkbook) {
+    // 엑셀은 모든 시트에서 찾는다(보이는 시트만이 아니라)
+    const wb = A.state.xlWorkbook, ql = q.toLowerCase();
+    for (const name of wb.SheetNames) {
+      const ws = wb.Sheets[name];
+      for (const addr of Object.keys(ws)) {
+        if (addr[0] === '!') continue;
+        const c = ws[addr], t = String(c.w ?? c.v ?? '');
+        if (t.toLowerCase().includes(ql)) F.hits.push({ sheet: name, addr });
+      }
+    }
+    const order = (a) => { const m = /^([A-Z]+)(\d+)$/.exec(a.addr); return wb.SheetNames.indexOf(a.sheet) * 1e9 + (m ? +m[2] * 1e3 + m[1].length * 100 + m[1].charCodeAt(0) : 0); };
+    F.hits.sort((a, b) => order(a) - order(b));
+  } else if (k === 'docx' || k === 'pptx' || k === 'xlsx') {
     // 화면 글자에 직접 표시
     const walker = document.createTreeWalker($('officeBody'), NodeFilter.SHOW_TEXT);
     const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -209,7 +265,15 @@ function findStep(d) {
   F.i = (F.i + d + F.hits.length) % F.hits.length;
   $('findCount').textContent = `${F.i + 1}/${F.hits.length}`;
   const h = F.hits[F.i];
-  if (typeof h === 'number') { scrollToPage(h); A.toast(`${h + 1}쪽에 있어요.`, 1500); }
+  if (h && h.sheet) {
+    if (A.state.xlSheet !== h.sheet) A.state.showSheet?.(h.sheet);
+    for (const m of document.querySelectorAll('td.fmcell')) m.classList.remove('fmcell', 'on');
+    const td = $('officeBody').querySelector(`td[id$="-${h.addr}"]`);
+    if (td) { td.classList.add('fmcell', 'on'); td.scrollIntoView({ block: 'center', inline: 'center' }); }
+    else A.toast(`「${h.sheet}」 시트 ${h.addr} 칸(화면에 안 보이는 범위)`, 2500);
+    return;
+  }
+  if (typeof h === 'number') { scrollToPage(h); A.toast(`${h + 1}쪽에 있어요.`, 1500); markOnPage(h, F.q); }
   else { for (const m of F.hits) m.classList.remove('on'); h.classList.add('on'); h.scrollIntoView({ block: 'center' }); }
 }
 
@@ -230,7 +294,10 @@ async function startXlsxEdit() {
   const st = A.state;
   st.xlEditing = true; st.xlEdits = st.xlEdits || new Map();
   st.makeSheetEditable = (sheetName) => {
+    const ws = st.xlWorkbook?.Sheets?.[sheetName] || {};
     for (const td of $('officeBody').querySelectorAll('td[id]')) {
+      // 수식 칸은 고치지 않는다(고치면 다른 칸 계산이 깨질 수 있음) → 회색
+      if (ws[td.id.replace(/^.*-/, '')]?.f) { td.classList.add('fx'); td.title = '수식 칸은 엑셀(PC)에서 고쳐 주세요'; continue; }
       td.contentEditable = 'true';
       td.oninput = () => {
         const addr = td.id.replace(/^.*-/, '');
@@ -241,7 +308,7 @@ async function startXlsxEdit() {
   };
   st.makeSheetEditable(st.xlSheet);
   $('officeBody').classList.add('editing');
-  A.toast('칸을 눌러 고치세요. =으로 시작하면 수식. 다 고치면 💾·📤.', 5000);
+  A.toast('칸을 눌러 고치세요. 회색 칸은 수식이라 못 고쳐요. 다 고치면 💾·📤.', 5000);
   st.exportEdited = exportXlsx;
 }
 function cellValue(text) {
@@ -250,9 +317,74 @@ function cellValue(text) {
   if (/^-?\d+(\.\d+)?$/.test(n)) return Number(n);
   return text;
 }
+// 엑셀 파일 속 표(XML)에서 고친 칸만 바꿔 쓰기 → 차트·그림·메모·인쇄 설정·서식이 그대로 남는다
+async function patchXlsx(buf, edits) {
+  await A.loadScript('vendor/office/jszip.min.js');
+  const zip = await window.JSZip.loadAsync(buf);
+  const M = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const XMLNS = 'http://www.w3.org/XML/1998/namespace';
+  const parse = async (path) => new DOMParser().parseFromString(await zip.file(path).async('string'), 'application/xml');
+  const wb = await parse('xl/workbook.xml'), rels = await parse('xl/_rels/workbook.xml.rels');
+  const target = {};
+  for (const r of rels.getElementsByTagName('Relationship')) target[r.getAttribute('Id')] = r.getAttribute('Target');
+  const pathOf = {};
+  for (const sh of wb.getElementsByTagNameNS(M, 'sheet')) {
+    const t = target[sh.getAttributeNS(R, 'id') || sh.getAttribute('r:id')]; if (!t) continue;
+    pathOf[sh.getAttribute('name')] = t.startsWith('/') ? t.slice(1) : 'xl/' + t.replace(/^\.\//, '');
+  }
+  const colNum = (letters) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+  const bySheet = new Map();
+  for (const e of edits) { if (!bySheet.has(e.sheet)) bySheet.set(e.sheet, []); bySheet.get(e.sheet).push(e); }
+  for (const [name, list] of bySheet) {
+    const path = pathOf[name]; if (!path || !zip.file(path)) throw new Error('시트를 찾지 못했어요: ' + name);
+    const doc = await parse(path), data = doc.getElementsByTagNameNS(M, 'sheetData')[0];
+    for (const e of list) {
+      const m = /^([A-Z]+)(\d+)$/.exec(e.addr); if (!m) continue;
+      const rn = +m[2], cn = colNum(m[1]);
+      let row = [...data.children].find((r) => +r.getAttribute('r') === rn);
+      if (!row) {
+        row = doc.createElementNS(M, 'row'); row.setAttribute('r', String(rn));
+        data.insertBefore(row, [...data.children].find((r) => +r.getAttribute('r') > rn) || null);
+      }
+      let c = [...row.children].find((x) => x.getAttribute('r') === e.addr);
+      if (!c) {
+        c = doc.createElementNS(M, 'c'); c.setAttribute('r', e.addr);
+        row.insertBefore(c, [...row.children].find((x) => colNum(/^[A-Z]+/.exec(x.getAttribute('r') || 'A')[0]) > cn) || null);
+      }
+      if (c.getElementsByTagNameNS(M, 'f').length) continue;          // 수식 칸은 건드리지 않음
+      while (c.firstChild) c.removeChild(c.firstChild);
+      c.removeAttribute('t');
+      const v = cellValue(e.text);
+      if (e.text === '') continue;
+      if (typeof v === 'number') { const el = doc.createElementNS(M, 'v'); el.textContent = String(v); c.appendChild(el); }
+      else if (typeof v === 'object') { const el = doc.createElementNS(M, 'f'); el.textContent = v.formula; c.appendChild(el); }
+      else {
+        c.setAttribute('t', 'inlineStr');
+        const is = doc.createElementNS(M, 'is'), t = doc.createElementNS(M, 't');
+        t.setAttributeNS(XMLNS, 'xml:space', 'preserve'); t.textContent = v; is.appendChild(t); c.appendChild(is);
+      }
+    }
+    zip.file(path, new XMLSerializer().serializeToString(doc));
+  }
+  // 엑셀이 열 때 다시 계산하게(합계 칸 등이 고친 값으로 바뀜)
+  let calc = wb.getElementsByTagNameNS(M, 'calcPr')[0];
+  if (!calc) {
+    calc = wb.createElementNS(M, 'calcPr');
+    const after = ['oleSize', 'customWorkbookViews', 'pivotCaches', 'smartTagPr', 'smartTagTypes', 'webPublishing', 'fileRecoveryPr', 'webPublishObjects', 'extLst'];
+    wb.documentElement.insertBefore(calc, [...wb.documentElement.children].find((x) => after.includes(x.localName)) || null);
+  }
+  calc.setAttribute('fullCalcOnLoad', '1');
+  zip.file('xl/workbook.xml', new XMLSerializer().serializeToString(wb));
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
 async function exportXlsx() {
   const st = A.state, isXlsx = /\.xlsx$/i.test(st.file.name);
   if (isXlsx) {
+    try {
+      const out = await patchXlsx(await st.file.arrayBuffer(), [...st.xlEdits.values()]);
+      return new File([out], st.file.name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    } catch (e) { console.warn('직접 고치기 실패 → ExcelJS로', e); }
     try {
       await A.loadScript('vendor/office/exceljs.min.js');
       const wb = new window.ExcelJS.Workbook();
@@ -266,6 +398,11 @@ async function exportXlsx() {
   }
   // xls·csv: SheetJS로 xlsx 새로 쓰기(서식은 일부 빠짐)
   const wb = st.xlWorkbook, X = window.XLSX;
+  for (const n of wb.SheetNames) {
+    const ws = wb.Sheets[n]; if (ws['!fullref']) ws['!ref'] = ws['!fullref'];
+    // 옛 파일 속 깨진 수식(지워진 시트·다른 파일을 가리키는 #REF!L8, [1]Sheet!A1 등)은 엑셀이 파일째 못 열게 만든다 → 계산된 값만 남김
+    for (const k in ws) { const c = ws[k]; if (k[0] !== '!' && c?.f && /#REF!|\[\d+\]|#NAME\?/i.test(c.f)) delete c.f; }
+  }
   for (const e of st.xlEdits.values()) {
     const v = cellValue(e.text);
     X.utils.sheet_add_aoa(wb.Sheets[e.sheet], [[typeof v === 'object' ? { t: 'n', f: v.formula } : v]], { origin: e.addr });
@@ -287,7 +424,7 @@ async function startDocxEdit() {
   st.docEditing = true; st.docx = { zip, doc, paras, edits: new Map() };
   const body = $('officeBody'); body.innerHTML = '';
   const wrap = document.createElement('div'); wrap.className = 'docedit'; body.appendChild(wrap);
-  wrap.insertAdjacentHTML('beforeend', '<p class="note">글자만 고칠 수 있어요. 문단마다 첫 글자 모양으로 저장돼요(문단 안 굵게·색이 섞여 있으면 하나로 합쳐짐). 다 고치면 💾·📤.</p>');
+  wrap.insertAdjacentHTML('beforeend', '<p class="note">글자만 고칠 수 있어요(표·그림·글자 모양은 그대로). 고친 글자는 바로 앞 글자 모양을 따라가요. 다 고치면 💾·📤.</p>');
   paras.forEach((p, i) => {
     const text = [...p.getElementsByTagNameNS(W, 't')].map((t) => t.textContent).join('');
     if (!text && !p.getElementsByTagNameNS(W, 'r').length) return;
@@ -306,8 +443,22 @@ async function exportDocx() {
   for (const [i, text] of edits) {
     const p = paras[i], ts = [...p.getElementsByTagNameNS(W, 't')];
     if (ts.length) {
-      ts[0].textContent = text; ts[0].setAttribute('xml:space', 'preserve');
-      for (const t of ts.slice(1)) t.textContent = '';
+      // 바뀐 가운데 부분만 바꾼다(앞뒤 그대로인 글자는 원래 굵게·색 등 모양 유지)
+      const old = ts.map((t) => t.textContent).join('');
+      let a = 0; while (a < old.length && a < text.length && old[a] === text[a]) a++;
+      let q = 0; while (q < old.length - a && q < text.length - a && old[old.length - 1 - q] === text[text.length - 1 - q]) q++;
+      const b = old.length - q, mid = text.slice(a, text.length - q);
+      // 넣을 글은 바로 앞 글자의 모양을 따른다(맨 앞이면 첫 덩어리)
+      let pos = 0, host = ts[0];
+      for (const t of ts) { const s0 = pos, s1 = pos + t.textContent.length; pos = s1; if (a > s0 && a <= s1) { host = t; break; } }
+      pos = 0;
+      for (const t of ts) {
+        const tx = t.textContent, s0 = pos; pos += tx.length;
+        const keepL = tx.slice(0, Math.max(0, Math.min(tx.length, a - s0)));
+        const keepR = tx.slice(Math.max(0, Math.min(tx.length, b - s0)));
+        const nt = keepL + (t === host ? mid : '') + keepR;
+        if (nt !== tx) { t.textContent = nt; t.setAttribute('xml:space', 'preserve'); }
+      }
     } else {
       const r = doc.createElementNS(W, 'w:r'), t = doc.createElementNS(W, 'w:t');
       t.setAttribute('xml:space', 'preserve'); t.textContent = text; r.appendChild(t); p.appendChild(r);
@@ -322,8 +473,28 @@ async function exportDocx() {
 async function pdfLib() { await A.loadScript('vendor/office/pdf-lib.min.js'); return window.PDFLib; }
 async function loadForEdit() {
   const L = await pdfLib();
-  try { return [L, await L.PDFDocument.load(await A.state.file.arrayBuffer())]; }
-  catch (e) { throw new Error('암호가 걸린 PDF는 고칠 수 없어요(보기만 돼요).'); }
+  return [L, await loadPdfDoc(L, await A.state.file.arrayBuffer(), A.state.pdfPw)];
+}
+// 공문서에 흔한 「편집 제한」 PDF(여는 암호 없음)·암호 PDF는 qpdf로 먼저 풀고 고친다(저장본은 제한·암호 없이 저장됨)
+async function loadPdfDoc(L, buf, pw) {
+  try { return await L.PDFDocument.load(buf); }
+  catch (e) {
+    if (!/encrypt/i.test(String(e?.message || e))) throw e;
+    A.toast('편집 제한을 푸는 중…', 30000);
+    let out = null;
+    try { out = await qpdfDecrypt(buf, pw); } catch (err) { console.warn('qpdf', err); }
+    $('toast').hidden = true;
+    if (!out?.length) throw new Error('암호가 걸린 PDF라 고칠 수 없어요(보기만 돼요).');
+    return await L.PDFDocument.load(out);
+  }
+}
+let qpdfCreate = null;
+async function qpdfDecrypt(buf, pw) {
+  if (!qpdfCreate) { await A.loadScript('vendor/qpdf/qpdf.js'); qpdfCreate = window.Module; }
+  const q = await qpdfCreate({ locateFile: () => new URL('./vendor/qpdf/qpdf.wasm', import.meta.url).href, noInitialRun: true, print() {}, printErr() {} });
+  q.FS.writeFile('/in.pdf', new Uint8Array(buf));
+  try { q.callMain(['--decrypt', ...(pw ? ['--password=' + pw] : []), '/in.pdf', '/out.pdf']); } catch {} // 끝 코드 3(경고)도 결과는 나옴
+  try { return q.FS.readFile('/out.pdf'); } catch { return null; }
 }
 async function replacePdf(bytes, msg, keepPage) {
   const f = new File([bytes], A.state.file.name, { type: 'application/pdf' });
@@ -348,7 +519,7 @@ async function pdfEdit(op) {
 async function pdfMerge(other) {
   try {
     const [L, doc] = await loadForEdit();
-    const src = await L.PDFDocument.load(await other.arrayBuffer());
+    const src = await loadPdfDoc(L, await other.arrayBuffer());
     for (const p of await doc.copyPages(src, src.getPageIndices())) doc.addPage(p);
     await replacePdf(await doc.save(), `${other.name}을(를) 뒤에 붙였어요.`);
   } catch (e) { A.toast('붙이지 못했어요: ' + e.message, 4000); }

@@ -18,6 +18,8 @@ import android.webkit.MimeTypeMap;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.FileProvider;
 import androidx.core.content.IntentCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -30,7 +32,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -66,6 +71,26 @@ public class DocBridgePlugin extends Plugin {
                     }
                 }
             );
+        installTouchSelect();
+    }
+
+    // ── 한글 편집기(외부 rhwp 페이지)에 손가락 블록 지정 도우미 넣기 ──────
+    // 편집기는 마우스 끌기로만 블록을 잡아서, 길게 누른 뒤 끌면 블록이 잡히게 하는 작은 스크립트를
+    // 그 페이지(틀 안 iframe 포함)가 열릴 때 넣는다. 다른 사이트에는 넣지 않는다.
+    private void installTouchSelect() {
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+            String js;
+            try (InputStream in = getContext().getAssets().open("public/touch-select.js"); ByteArrayOutputStream bo = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                js = new String(bo.toByteArray(), StandardCharsets.UTF_8);
+            }
+            WebViewCompat.addDocumentStartJavaScript(bridge.getWebView(), js, Collections.singleton("https://edwardkim.github.io"));
+        } catch (Exception e) {
+            android.util.Log.w("DocBridge", "touch-select 넣기 실패", e);
+        }
     }
 
     // ── 다른 앱에서 '열기'·'공유'로 넘어온 파일 ─────────────────

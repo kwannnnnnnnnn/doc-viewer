@@ -9,6 +9,7 @@ on:
       - 'app.js'
       - 'extras.js'
       - 'native.js'
+      - 'touch-select.js'
       - 'index.html'
       - 'style.css'
       - 'manifest.webmanifest'

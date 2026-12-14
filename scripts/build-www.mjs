@@ -8,7 +8,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'www');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out);
-for (const f of ['index.html', 'style.css', 'app.js', 'extras.js', 'native.js', 'manifest.webmanifest']) cpSync(join(root, f), join(out, f));
+for (const f of ['index.html', 'style.css', 'app.js', 'extras.js', 'native.js', 'touch-select.js', 'manifest.webmanifest']) cpSync(join(root, f), join(out, f));
 for (const d of ['icons', 'vendor']) cpSync(join(root, d), join(out, d), { recursive: true });
 cpSync(join(root, 'node_modules/@capacitor/core/dist/capacitor.js'), join(out, 'vendor/capacitor.js'));
 // 앱에서만 Capacitor 연결 파일을 먼저 불러온다(웹 주소판에는 넣지 않음)

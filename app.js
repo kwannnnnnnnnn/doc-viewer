@@ -216,6 +216,8 @@ async function renderRecent() {
 
 // ── 파일 열기 ─────────────────────────────────────
 async function openFile(file) {
+  const mb = Math.round(file.size / 1048576);
+  if (mb > 200 && !confirm(`아주 큰 파일(${mb}MB)이에요. 휴대폰에서는 1분 넘게 걸리거나 앱이 꺼질 수 있어요. 열어 볼까요?`)) return;
   let kind;
   try {
     kind = await sniffKind(file);
@@ -241,7 +243,7 @@ async function openFile(file) {
   $('hwpPages').style.removeProperty('--hs'); $('officeBody').classList.remove('editing'); $('findBar').hidden = true;
   if (speech.speaking) speech.stop();
   $('title').textContent = file.name;
-  saveRecent(file);
+  if (mb <= 150) saveRecent(file); // 너무 큰 파일은 최근 목록(휴대폰 저장 공간)에 넣지 않음
   try {
     if (kind === 'pdf') await openPdf(file);
     else if (OFFICE.has(kind)) await openOffice(file, kind);
@@ -272,6 +274,7 @@ async function openPdf(file) {
   const lib = await loadPdfJs();
   if (state.pdf) { const old = state.pdf; state.pdf = null; try { (old.loadingTask?.destroy || old.destroy)?.call(old.loadingTask || old); } catch {} }
   const data = new Uint8Array(await file.arrayBuffer());
+  state.pdfPw = null;
   const task = lib.getDocument({
     data,
     cMapUrl: new URL('./vendor/pdfjs/cmaps/', import.meta.url).href, cMapPacked: true,
@@ -279,7 +282,7 @@ async function openPdf(file) {
   });
   task.onPassword = (update, reason) => {
     const pw = prompt(reason === 2 ? '암호가 틀렸어요. 다시 넣어 주세요.' : '암호가 걸린 PDF예요. 암호를 넣어 주세요.');
-    if (pw === null) task.destroy(); else update(pw);
+    if (pw === null) task.destroy(); else { state.pdfPw = pw; update(pw); } // 고칠 때(쪽 돌리기 등) 다시 씀
   };
   state.pdf = await task.promise;
   state.scale = 1;
@@ -291,16 +294,32 @@ async function layoutPdf() {
   const box = $('pdfPages'); box.innerHTML = '';
   const width = Math.min(box.clientWidth - 16, 1000) * state.scale;
   $('zoomLabel').textContent = Math.round(state.scale * 100) + '%';
+  // 첫 쪽 크기로 모든 쪽 자리를 먼저 잡아 바로 보여 주고(쪽이 수백 개여도), 크기가 다른 쪽은 뒤에서 고친다
+  const v1 = (await pdf.getPage(1)).getViewport({ scale: 1 });
+  if (token !== state.renderToken) return;
+  const divs = [];
   for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    if (token !== state.renderToken) return;
-    const vp = page.getViewport({ scale: 1 });
     const div = document.createElement('div');
     div.className = 'page'; div.dataset.n = i;
-    div.style.width = width + 'px'; div.style.height = (width * vp.height / vp.width) + 'px';
-    box.appendChild(div);
+    div.style.width = width + 'px'; div.style.height = (width * v1.height / v1.width) + 'px';
+    box.appendChild(div); divs.push(div);
   }
   drawVisible();
+  fixPdfSizes(pdf, token, divs, v1, width).catch(() => {}); // 기다리지 않음(다른 파일을 열면 멈춤)
+}
+async function fixPdfSizes(pdf, token, divs, v1, width) {
+  const box = $('pdfPages');
+  for (let i = 2; i <= pdf.numPages; i++) {
+    if (token !== state.renderToken) return;
+    const vp = (await pdf.getPage(i)).getViewport({ scale: 1 });
+    if (token !== state.renderToken) return;
+    if (Math.abs(vp.height / vp.width - v1.height / v1.width) > 0.005) {
+      const before = box.scrollTop, aboveView = divs[i - 1].offsetTop < before;
+      const oldH = divs[i - 1].offsetHeight, newH = width * vp.height / vp.width;
+      divs[i - 1].style.height = newH + 'px';
+      if (aboveView) box.scrollTop = before + (newH - oldH); // 보고 있는 자리가 밀리지 않게
+    }
+  }
 }
 // 화면 근처(위아래 한 화면)에 있는 쪽만 그린다
 function drawVisible() {
@@ -310,7 +329,7 @@ function drawVisible() {
   for (const div of box.querySelectorAll('.page')) {
     const y = div.offsetTop, h = div.offsetHeight;
     if (y <= box.scrollTop + box.clientHeight / 2) current = +div.dataset.n;
-    if (!div.dataset.drawn && y + h >= top && y <= bottom) { div.dataset.drawn = '1'; drawPage(div, token); }
+    if (!div.dataset.drawn && y + h >= top && y <= bottom) { div.dataset.drawn = '1'; drawPage(div, token).catch((e) => console.warn('쪽 그리기', e)); }
   }
   if (state.pdf) $('pageLabel').textContent = `${current} / ${state.pdf.numPages}쪽`;
 }
@@ -323,10 +342,24 @@ async function drawPage(div, token) {
   const vp1 = page.getViewport({ scale: 1 });
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const vp = page.getViewport({ scale: (cssW / vp1.width) * dpr });
+  const newH = cssW * vp1.height / vp1.width, box = $('pdfPages');
+  if (Math.abs(newH - div.offsetHeight) > 1) { // 첫 쪽과 크기가 다른 쪽: 높이를 맞추되 보던 자리는 그대로
+    const above = div.offsetTop < box.scrollTop, d = newH - div.offsetHeight;
+    div.style.height = newH + 'px'; if (above) box.scrollTop += d;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
   div.appendChild(canvas);
-  await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+  try { await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise; }
+  catch (e) { if (!/cancel/i.test(String(e?.message || e))) throw e; return; } // 다른 파일을 열어 그리기가 취소된 경우
+  if (token !== state.renderToken) return;
+  // 글자 층(투명): 길게 눌러 글자 고르기·복사
+  try {
+    const tvp = page.getViewport({ scale: cssW / vp1.width });
+    div.style.setProperty('--scale-factor', tvp.scale); div.style.setProperty('--user-unit', 1); div.style.setProperty('--total-scale-factor', tvp.scale);
+    const tl = document.createElement('div'); tl.className = 'textLayer'; div.appendChild(tl);
+    await new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: tl, viewport: tvp }).render();
+  } catch (e) { console.warn('글자 층 실패', e); }
 }
 function zoom(f) {
   const box = $('pdfPages');
@@ -354,8 +387,9 @@ async function openOffice(file, kind) {
     await loadScript('vendor/office/docx-preview.min.js');
     const box = document.createElement('div'); body.appendChild(box);
     await window.docx.renderAsync(buf, box, null, { inWrapper: true, breakPages: true, experimental: true });
-    const page = box.querySelector('section.docx');
-    if (page && page.offsetWidth > width) box.style.zoom = String((width - 8) / (page.offsetWidth + 16));
+    // 그린 뒤 실제 폭(세로 막대 포함)으로 맞춘다
+    const page = box.querySelector('section.docx'), full = Math.max(box.scrollWidth, (page?.offsetWidth || 0) + 16), cw = body.clientWidth;
+    if (full > cw) box.style.zoom = String((cw - 6) / full);
   } else if (kind === 'xlsx') {
     await loadScript('vendor/office/xlsx.full.min.js');
     const u8 = new Uint8Array(buf);
@@ -386,6 +420,8 @@ async function openOffice(file, kind) {
         if (a.r > maxR) maxR = a.r; if (a.c > maxC) maxC = a.c;
       }
       const cut = maxR >= 3000 || maxC >= 200;
+      // 보기만 잘라서(원래 범위는 !fullref에 두어 저장할 때 다시 씀)
+      if (ws['!ref'] && !ws['!fullref']) ws['!fullref'] = ws['!ref'];
       if (ws['!ref']) ws['!ref'] = window.XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.min(maxR, 2999), c: Math.min(maxC, 199) } });
       const html = window.XLSX.utils.sheet_to_html(ws, { editable: false }) + (cut ? '<p style="padding:8px">※ 너무 커서 앞 3000행·200열까지만 보여요.</p>' : '');
       body.innerHTML = html.replace(/<table/, '<table class="sheet"');
@@ -397,14 +433,35 @@ async function openOffice(file, kind) {
       const b = document.createElement('button'); b.textContent = name; b.onclick = () => showSheet(name); tabs.appendChild(b);
     }
     tabs.hidden = wb.SheetNames.length < 2;
+    state.showSheet = showSheet;
     showSheet(wb.SheetNames[0]);
   } else if (kind === 'pptx') {
     await loadScript('vendor/office/pptx-preview.umd.js');
+    await loadScript('vendor/office/jszip.min.js');
+    // 슬라이드 가로세로 비율(16:9·4:3 등)은 파일에서 읽는다
+    let ratio = 9 / 16;
+    try {
+      const x = await (await window.JSZip.loadAsync(buf)).file('ppt/presentation.xml')?.async('text');
+      const m = x && /sldSz[^>]*cx="(\d+)"[^>]*cy="(\d+)"/.exec(x);
+      if (m) ratio = +m[2] / +m[1];
+    } catch {}
+    // 컴퓨터 화면 크기(960)로 그린 뒤 휴대폰 폭에 맞게 줄인다 → 글자 줄바꿈이 원본과 같고 오른쪽이 잘리지 않음
+    const W = 960;
     const box = document.createElement('div'); box.className = 'pptx-box'; body.appendChild(box);
-    const w = Math.min(width, 1000);
-    const viewer = window.pptxPreview.init(box, { width: w, height: Math.round(w * 9 / 16), mode: 'list' });
+    const viewer = window.pptxPreview.init(box, { width: W, height: Math.round(W * ratio), mode: 'list' });
     state.pptx = viewer;
     await viewer.preview(buf);
+    box.style.zoom = String((Math.min(body.clientWidth, 1000) - 8) / W); // 세로 막대가 생긴 뒤 폭으로
+    // 보기 부품이 표 칸 너비를 못 읽어 30px로 그린 표(칸 하나짜리 등)는 표 틀 너비에 맞게 늘린다(글자가 세로로 흩어지는 것 방지)
+    for (const t of box.querySelectorAll('table')) {
+      const frame = t.parentElement?.offsetWidth || 0, cur = t.offsetWidth;
+      if (!frame || cur >= frame * 0.6) continue;
+      for (const row of t.rows) for (const td of row.cells) {
+        const w = parseFloat(td.style.width) || 0;
+        td.style.width = w && cur ? (w * frame / cur) + 'px' : '';
+      }
+      t.style.width = frame + 'px';
+    }
   }
 }
 
@@ -470,6 +527,21 @@ function drawHwpVisible() {
     }
   }
 }
+// 한글 보기 화면은 글자를 한 자씩 따로 그려서, 복사하면 한 글자마다 줄이 바뀐다 → 같은 줄은 이어 붙여 복사
+$('hwpPages').addEventListener('copy', (e) => {
+  const sel = getSelection(); if (!sel.rangeCount || sel.isCollapsed) return;
+  const rg = sel.getRangeAt(0);
+  const els = [...$('hwpPages').querySelectorAll('svg text')].filter((t) => rg.intersectsNode(t));
+  if (els.length < 2) return;
+  let out = '', lastY = null, lastRight = null;
+  for (const t of els) {
+    const r = t.getBoundingClientRect(), h = r.height || 10;
+    if (lastY !== null && Math.abs(r.top - lastY) > h * 0.6) out += '\n';
+    else if (lastRight !== null && r.left - lastRight > h * 0.3) out += ' ';
+    out += t.textContent; lastY = r.top; lastRight = r.right;
+  }
+  e.clipboardData.setData('text/plain', out); e.preventDefault();
+});
 let hwpScrollTimer = 0;
 $('hwpPages').addEventListener('scroll', () => { clearTimeout(hwpScrollTimer); hwpScrollTimer = setTimeout(drawHwpVisible, 60); }, { passive: true });
 
@@ -478,16 +550,37 @@ async function startEdit() {
   $('btnEdit').hidden = true; $('hwpPages').hidden = true; $('editor').hidden = false;
   state.editing = true; state.editorReady = false;
   toast('편집기를 불러오는 중… (20~40초)', 120000);
-  try {
+  if (!navigator.onLine) {
+    toast('한글 고치기는 인터넷이 있어야 해요(편집기를 인터넷에서 불러와요). 보기·저장·공유는 인터넷 없이 돼요.', 6000);
+    state.editing = false; $('editor').hidden = true; $('hwpPages').hidden = false; $('btnEdit').hidden = false;
+    return;
+  }
+  const load = async () => {
     if (!state.editor) {
       state.editor = await createEditor('#editor', { width: '100%', height: '100%' });
       state.editor.onDocumentChanged?.(() => { state.dirty = true; });
     }
     const bytes = state.hwpPlain || new Uint8Array(await state.file.arrayBuffer());
-    if (state.hwpPlain) toast('암호를 푼 사본을 고쳐요. 저장하면 암호 없이 저장돼요.', 5000);
     await state.editor.loadFile(bytes, state.file.name, { skipUnsavedGuard: true });
+  };
+  try {
+    try { await load(); }
+    catch (e1) { // 화면이 잠깐 가려졌을 때 등 첫 쪽을 못 그리면 편집기를 새로 만들어 한 번 더
+      console.warn('편집기 다시 시도', e1);
+      try { state.editor?.destroy?.(); } catch {}
+      state.editor = null; $('editor').innerHTML = '';
+      await load();
+    }
+    if (state.hwpPlain) toast('암호를 푼 사본을 고쳐요. 저장하면 암호 없이 저장돼요.', 5000);
+    else $('toast').hidden = true;
     state.dirty = false; state.editorReady = true;
-    $('toast').hidden = true;
+    // 편집기는 사람이 글자를 고칠 때 알려 주지 않아서, 고친 상태(isDirty)를 자주 물어본다 → 저장 안 하고 나가면 경고
+    clearInterval(state.dirtyTimer);
+    state.dirtyTimer = setInterval(async () => {
+      if (!state.editing || !state.editor) { clearInterval(state.dirtyTimer); return; }
+      try { const c = await state.editor.commands.context(); if (state.editing) state.dirty = !!c.isDirty; } catch {}
+    }, 1500);
+    if (IS_APP && !localStorage.getItem('tipBlock')) { localStorage.setItem('tipBlock', '1'); toast('블록 지정: 글자를 길게 누른 뒤 끌어요. 길게 눌렀다 떼면 낱말이 잡혀요.', 6000); }
   } catch (e) {
     toast('편집기를 열지 못했어요(인터넷 확인): ' + (e?.message || e), 5000);
     state.editing = false; $('editor').hidden = true; $('hwpPages').hidden = false; $('btnEdit').hidden = false;
@@ -623,7 +716,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataT
 
 initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
-const APP_VERSION = 'v14';
+const APP_VERSION = 'v15';
 if ($('ver')) $('ver').textContent = '판 ' + APP_VERSION + (IS_APP ? ' · 앱' : '');
 if ('serviceWorker' in navigator && location.hostname !== 'localhost' && !IS_APP) {
   // 새 판이 들어오면(고치는 중이 아니면) 한 번 새로 불러와 바로 새 판으로

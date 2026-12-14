@@ -82,3 +82,22 @@ body.night #pdfPages canvas, body.night .hpage, body.night #officeBody > * { fil
 #menuList.about .aboutHead span { flex: 1; color: #64748b; }
 #menuList.about .aboutHead button { border: 0; background: none; font-size: 18px; width: auto; padding: 4px 8px; }
 #menuList.about pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; background: #f8fafc; padding: 8px; border-radius: 8px; }
+#officeBody.editing td.fx { background: #e5e7eb; color: #475569; }
+/* PDF 글자 층(투명 글자 — 길게 눌러 고르기·복사). pdf.js 6 textLayer 규칙 요약 */
+#pdfPages .textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-align: initial; opacity: 1; letter-spacing: normal; word-spacing: normal; -webkit-text-size-adjust: none; text-size-adjust: none; transform-origin: 0 0; z-index: 1;
+  --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+#pdfPages .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; -webkit-user-select: text; user-select: text; }
+#pdfPages .textLayer > :not(.markedContent), #pdfPages .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+#pdfPages .textLayer .markedContent { display: contents; }
+#pdfPages .textLayer ::selection { background: rgba(37, 99, 235, .3); color: transparent; }
+#pdfPages .textLayer br::selection { background: transparent; }
+#pdfPages .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; user-select: none; }
+#pdfPages .textLayer.selecting .endOfContent { top: 0; }
+#pdfPages canvas:not(.drawlayer) { position: absolute; inset: 0; }
+#pageLabel, #zoomLabel { white-space: nowrap; }
+/* 찾기 표시: PDF 글자 층 / 한글 글자 / 엑셀 칸 */
+#pdfPages .textLayer span.fmspan { background: rgba(250, 204, 21, .45); border-radius: 2px; }
+#hwpPages svg text.fmchar { fill: #c2410c; stroke: #fde047; stroke-width: 2.5px; paint-order: stroke; }
+#officeBody td.fmcell { background: #fde047 !important; outline: 2px solid #f59e0b; }
+/* 두 손가락 확대는 앱이 직접(브라우저 화면 전체 확대 대신) */
+#pdfPages, #hwpPages, #officeBody { touch-action: pan-x pan-y; }
