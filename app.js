@@ -1,6 +1,7 @@
 // 내 문서 뷰어 — 한글(HWP/HWPX)은 rhwp 편집기, PDF는 pdf.js. 파일은 휴대폰 안에서만 처리한다.
 import { createEditor } from './vendor/rhwp-editor/index.js';
 import { initExtras, restorePos } from './extras.js';
+import * as extras from './extras.js';
 import { IS_APP, appSave, appShare, appTakeIncoming, onIncoming, onBack, appExit, initAppLook, speech } from './native.js';
 
 const $ = (id) => document.getElementById(id);
@@ -76,24 +77,61 @@ function zipKind(u8) {
   if (has('ppt/')) return 'pptx';
   return 'zip';                                        // 속으로 못 정함 → 이름(확장자)으로
 }
+// 옛 형식 묶음(CFB: hwp·xls·doc·ppt)의 맨 위 항목 이름들. 글 속에 'Book' 같은 글자가 있어도
+// 헷갈리지 않게 실제 목록(디렉터리)을 따라 읽는다. 못 읽으면 null.
+function cfbNames(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), BAD = 0xFFFFFFFA;
+  const ss = 1 << dv.getUint16(0x1E, true);
+  if (ss !== 512 && ss !== 4096) return null;
+  const sec = (id) => (id + 1) * ss;
+  const fat = [];                                     // FAT가 든 구역 번호(머리 109개 + DIFAT 사슬)
+  for (let i = 0; i < 109; i++) { const id = dv.getUint32(0x4C + i * 4, true); if (id < BAD) fat.push(id); }
+  for (let d = dv.getUint32(0x44, true), g = 0; d < BAD && g < 10000 && sec(d) + ss <= u8.length; g++) {
+    for (let i = 0; i < ss / 4 - 1; i++) { const id = dv.getUint32(sec(d) + i * 4, true); if (id < BAD) fat.push(id); }
+    d = dv.getUint32(sec(d) + ss - 4, true);
+  }
+  const per = ss / 4;
+  const next = (id) => { const f = fat[Math.floor(id / per)]; const at = f === undefined ? -1 : sec(f) + (id % per) * 4; return at >= 0 && at + 4 <= u8.length ? dv.getUint32(at, true) : 0xFFFFFFFE; };
+  const ents = [];
+  for (let id = dv.getUint32(0x30, true), g = 0; id < BAD && g < 100000 && sec(id) + ss <= u8.length; g++, id = next(id)) {
+    for (let o = 0; o < ss; o += 128) ents.push(sec(id) + o);
+  }
+  if (!ents.length) return null;
+  const nameAt = (p) => { const n = dv.getUint16(p + 64, true); let t = ''; if (n >= 2 && n <= 64) for (let i = 0; i < n - 2; i += 2) t += String.fromCharCode(dv.getUint16(p + i, true)); return t; };
+  const names = new Set(), seen = new Set(), stack = [dv.getUint32(ents[0] + 76, true)];
+  while (stack.length) {                              // 뿌리 아래 항목(좌우 형제 나무)만
+    const k = stack.pop(); if (k >= ents.length || seen.has(k)) continue; seen.add(k);
+    names.add(nameAt(ents[k])); stack.push(dv.getUint32(ents[k] + 68, true), dv.getUint32(ents[k] + 72, true));
+  }
+  return names.size ? names : null;
+}
+function cfbKind(u8) {
+  let names = null;
+  try { names = cfbNames(u8); } catch {}
+  const has = names ? (n) => names.has(n) : (n) => bytesHas(u8, n, true); // 목록을 못 읽으면 예전 방식
+  if (has('EncryptedPackage')) return 'encrypted';
+  if (has('FileHeader')) return 'hwp';
+  if (has('Workbook') || has('Book')) return 'xls';
+  if (has('WordDocument')) return 'doc';
+  if (has('PowerPoint Document')) return 'ppt';
+  return 'cfb';
+}
 function sniffBytes(u8) {
   if (u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46) return 'pdf';
   if (u8[0] === 0x50 && u8[1] === 0x4B) return zipKind(u8);
-  if (u8[0] === 0xD0 && u8[1] === 0xCF && u8[2] === 0x11 && u8[3] === 0xE0) {
-    if (bytesHas(u8, 'EncryptedPackage', true)) return 'encrypted';
-    if (bytesHas(u8, 'FileHeader', true)) return 'hwp';
-    if (bytesHas(u8, 'Workbook', true) || bytesHas(u8, 'Book', true)) return 'xlsx';
-    if (bytesHas(u8, 'WordDocument', true)) return 'doc';
-    if (bytesHas(u8, 'PowerPoint Document', true)) return 'ppt';
-    return 'hwp';
-  }
+  if (u8[0] === 0xD0 && u8[1] === 0xCF && u8[2] === 0x11 && u8[3] === 0xE0) return cfbKind(u8);
   return null;
 }
-// 속으로 'zip'까지만 알면 이름(확장자)을 따르고, 그것도 없으면 한글(HWPX)로 본다
-const resolveZip = (kind, name) => (kind === 'zip' ? (['docx', 'xlsx', 'pptx', 'hwpx'].includes(kindOf(name)) ? kindOf(name) : 'hwpx') : kind);
+// 속으로 묶음 종류까지만 알면 이름(확장자)을 따르고, 그것도 없으면 한글로 본다
+function resolveKind(kind, name) {
+  const byName = kindOf(name);
+  if (kind === 'zip') return ['docx', 'xlsx', 'pptx', 'hwpx'].includes(byName) ? byName : 'hwpx';
+  if (kind === 'cfb') return byName === 'xlsx' ? 'xls' : 'hwp';
+  return kind;
+}
 async function sniffKind(file) {
   const u8 = new Uint8Array(await file.arrayBuffer());
-  const inside = resolveZip(sniffBytes(u8), file.name);
+  const inside = resolveKind(sniffBytes(u8), file.name);
   const byName = kindOf(file.name);
   if (inside === 'encrypted' || inside === 'doc' || inside === 'ppt' || inside === 'odf') return inside;
   if (byName === 'xlsx' && /\.csv$/i.test(file.name)) return 'xlsx';
@@ -180,18 +218,24 @@ async function openFile(file) {
   let kind;
   try {
     kind = await sniffKind(file);
-    if (kind === 'encrypted' || (kind === 'xlsx' && /\.xls$/i.test(file.name) && await isEncryptedXls(file))) {
+    if (kind === 'encrypted' || (kind === 'xls' && await isEncryptedXls(file))) {
       file = await decryptOffice(file);
-      kind = resolveZip(sniffBytes(new Uint8Array(await file.arrayBuffer())), file.name);
+      kind = resolveKind(sniffBytes(new Uint8Array(await file.arrayBuffer())), file.name);
     }
   } catch (err) { toast(err?.message || String(err), 4000); return; }
   if (kind === 'doc' || kind === 'ppt') { toast('옛 형식(doc·ppt)은 아직 못 열어요. 워드·파워포인트에서 docx·pptx로 저장하면 열려요.', 6000); return; }
   if (kind === 'odf') { toast('오픈오피스 문서(odt·odp)는 아직 못 열어요. 표 계산(ods)은 열려요.', 6000); return; }
-  if (!kind || kind === 'encrypted') { toast('한글·PDF·워드(docx)·엑셀(xlsx·xls·csv)·파워포인트(pptx)만 열 수 있어요.', 5000); return; }
+  if (!kind || kind === 'encrypted') {
+    toast(kindOf(file.name) ? '열 수 없는 파일이에요. 회사 보안(DRM)이 걸렸거나 파일이 깨진 것 같아요. 보안 파일은 회사 PC에서만 열려요.'
+      : '한글·PDF·워드(docx)·엑셀(xlsx·xls·csv)·파워포인트(pptx)만 열 수 있어요.', 6000);
+    return;
+  }
+  const ext = kind;                                   // 옛 엑셀(xls)은 보기는 엑셀로, 이름은 .xls 그대로
+  if (kind === 'xls') kind = 'xlsx';
   let name = file.name;
-  if (kindOf(name) !== kind && !(kind === 'xlsx' && kindOf(name) === 'xlsx')) name = (name || '문서').replace(/\.[a-z0-9]{2,5}$/i, '') + '.' + kind;
+  if (kindOf(name) !== kind) name = (name || '문서').replace(/\.[a-z0-9]{2,5}$/i, '') + '.' + ext;
   if (name !== file.name) file = new File([file], name, { type: file.type });
-  state.file = file; state.kind = kind; state.dirty = false;
+  state.file = file; state.file0 = file; state.kind = kind; state.dirty = false;
   Object.assign(state, { xlEditing: false, docEditing: false, exportEdited: null, xlEdits: new Map(), docx: null, hscale: 1 });
   $('hwpPages').style.removeProperty('--hs'); $('officeBody').classList.remove('editing'); $('findBar').hidden = true;
   if (speech.speaking) speech.stop();
@@ -374,7 +418,7 @@ async function loadRhwpCore() {
     return ctx.measureText(text).width;
   };
   const mod = await import('./vendor/rhwp-core/rhwp.js');
-  await mod.default({ module_or_path: new URL('vendor/rhwp-core/rhwp_bg.wasm', location.href) });
+  await mod.default({ module_or_path: new URL('./vendor/rhwp-core/rhwp_bg.wasm', import.meta.url) });
   return (rhwpCore = mod);
 }
 async function openHwp(file) {
@@ -431,7 +475,7 @@ $('hwpPages').addEventListener('scroll', () => { clearTimeout(hwpScrollTimer); h
 async function startEdit() {
   if (!state.file || state.editing) return;
   $('btnEdit').hidden = true; $('hwpPages').hidden = true; $('editor').hidden = false;
-  state.editing = true;
+  state.editing = true; state.editorReady = false;
   toast('편집기를 불러오는 중… (20~40초)', 120000);
   try {
     if (!state.editor) {
@@ -441,7 +485,7 @@ async function startEdit() {
     const bytes = state.hwpPlain || new Uint8Array(await state.file.arrayBuffer());
     if (state.hwpPlain) toast('암호를 푼 사본을 고쳐요. 저장하면 암호 없이 저장돼요.', 5000);
     await state.editor.loadFile(bytes, state.file.name, { skipUnsavedGuard: true });
-    state.dirty = false;
+    state.dirty = false; state.editorReady = true;
     $('toast').hidden = true;
   } catch (e) {
     toast('편집기를 열지 못했어요(인터넷 확인): ' + (e?.message || e), 5000);
@@ -455,8 +499,10 @@ async function currentFile() {
   const f = state.file;
   if (!f) return null;
   if (state.dirty && state.exportEdited) return state.exportEdited();
-  if ((state.kind === 'hwp' || state.kind === 'hwpx') && state.editor && state.editing) {
+  if ((state.kind === 'hwp' || state.kind === 'hwpx') && state.editing) {
+    if (!state.editor || !state.editorReady) throw new Error('편집기가 아직 불러오는 중이에요. 다 열린 뒤에 눌러 주세요.');
     const bytes = state.kind === 'hwpx' ? await state.editor.exportHwpx() : await state.editor.exportHwp();
+    if (!bytes || !bytes.length) throw new Error('편집기에서 문서를 꺼내지 못했어요. 다시 눌러 주세요.');
     return new File([bytes], f.name, { type: state.kind === 'hwpx' ? 'application/hwp+zip' : 'application/x-hwp' });
   }
   return f;
@@ -476,7 +522,7 @@ async function shareCurrent() {
     }
     // 휴대폰 크롬은 PDF·사진 등만 공유를 허락하고 한글·엑셀·워드·PPT 파일은 막는다
     if ((state.kind === 'hwp' || state.kind === 'hwpx') && confirm('휴대폰 크롬은 한글 파일을 바로 공유하지 못하게 막아요.\n(안드로이드 앱을 깔면 바로 공유돼요. 첫 화면 초록 단추)\n\n[확인] PDF로 바꿔서 공유\n[취소] 휴대폰에 저장(카톡에서 파일 첨부로 보내기)')) {
-      const pdf = await hwpToPdf();
+      const pdf = await hwpToPdf(file);
       try { if (navigator.canShare?.({ files: [pdf] })) { await navigator.share({ files: [pdf], title: pdf.name }); return; } }
       catch (err) { if (err?.name === 'AbortError') return; }
       downloadFile(pdf); return;
@@ -495,12 +541,14 @@ function downloadFile(file) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 // 한글 → PDF(쪽 그림을 이어 붙임)
-async function hwpToPdf() {
+async function hwpToPdf(file) {
   toast('PDF로 바꾸는 중…', 60000);
   await loadScript('vendor/office/pdf-lib.min.js');
+  // 편집기에서 고쳤으면 고친 파일을 다시 읽어서 그린다(보기 화면은 고치기 전 내용)
+  const hd = file && file !== state.file0 && state.editing ? new (await loadRhwpCore()).HwpDocument(new Uint8Array(await file.arrayBuffer())) : state.hdoc;
   const L = window.PDFLib, doc = await L.PDFDocument.create();
-  for (let i = 0; i < state.hdoc.pageCount(); i++) {
-    const svg = state.hdoc.renderPageSvg(i);
+  for (let i = 0; i < hd.pageCount(); i++) {
+    const svg = hd.renderPageSvg(i);
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
     const img = new Image(); img.src = url; await img.decode();
     const w = img.naturalWidth || 794, h = img.naturalHeight || 1123, k = 2;
@@ -512,6 +560,7 @@ async function hwpToPdf() {
     const pw = w * 0.75, ph = h * 0.75;
     doc.addPage([pw, ph]).drawImage(im, { x: 0, y: 0, width: pw, height: ph });
   }
+  if (hd !== state.hdoc) hd.free?.();
   $('toast').hidden = true;
   return new File([await doc.save()], state.file.name.replace(/\.hwpx?$/i, '') + '.pdf', { type: 'application/pdf' });
 }
@@ -524,7 +573,7 @@ async function saveCurrent() {
       const r = await appSave(file);
       msg = `다운로드 폴더에 「${r?.name || file.name}」${r?.overwritten ? '(으)로 덮어' : '(으)로'} 저장했어요.`;
     } else downloadFile(file);
-    if (file !== state.file) { state.file = file; saveRecent(file); state.editor?.notifySaved?.(file.name); }
+    if (file !== state.file) { state.file = file; saveRecent(file); state.editor?.notifySaved?.(file.name)?.catch?.(() => {}); }
     state.dirty = false;
     toast(msg, 3500);
   } catch (err) { toast('저장하지 못했어요: ' + (err?.message || err), 4000); }
@@ -570,7 +619,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataT
 
 initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
-const APP_VERSION = 'v11';
+const APP_VERSION = 'v12';
 if ($('ver')) $('ver').textContent = '판 ' + APP_VERSION + (IS_APP ? ' · 앱' : '');
 if ('serviceWorker' in navigator && location.hostname !== 'localhost' && !IS_APP) {
   // 새 판이 들어오면(고치는 중이 아니면) 한 번 새로 불러와 바로 새 판으로
@@ -587,13 +636,16 @@ async function takeAppFile() {
   try {
     const f = await appTakeIncoming();
     if (!f) return;
+    if (f === 'notFile') { toast('파일이 아니라서 열 수 없어요. 카톡에서 파일을 길게 눌러 "공유"하거나 "열기"로 보내 주세요.', 6000); return; }
     if (state.dirty && !confirm('고친 내용이 저장되지 않았어요. 새로 받은 파일을 열까요?')) return;
     state.dirty = false;
+    if (/^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name)) { await extras.imagesToPdf([f]); return; }
     await openFile(f);
   } catch (err) { toast(err?.message || String(err), 4000); }
 }
 if (IS_APP) {
   initAppLook();
+  document.querySelector('#home .hint').innerHTML = '카톡에서 파일을 <b>열기</b> 또는 <b>공유 → 문서뷰어</b>로 보내면 바로 열립니다.<br>광고·로그인 없음 · 파일은 휴대폰 안에서만 열립니다.';
   $('fileInput').removeAttribute('accept'); // 앱에선 모든 파일을 보여 주고 속을 보고 판별(한글 파일이 회색으로 막히지 않게)
   $('mergeInput').removeAttribute('accept');
   onIncoming(takeAppFile);

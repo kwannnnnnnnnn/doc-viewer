@@ -3,7 +3,8 @@
   "appName": "문서뷰어",
   "webDir": "www",
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "zoomEnabled": true
   },
   "plugins": {
     "SystemBars": {

@@ -25,8 +25,10 @@ export function initExtras(api) {
 // ── 메뉴(⋮) ─────────────────────────────────────
 function menuItems() {
   const k = A.state.kind, inDoc = !!A.state.file;
+  const hwpEditing = (k === 'hwp' || k === 'hwpx') && A.state.editing;
   const items = [];
-  if (inDoc) {
+  if (hwpEditing) items.push(['ℹ️ 고치는 중에는 편집기 위쪽 메뉴를 쓰세요', () => {}]);
+  if (inDoc && !hwpEditing) {
     items.push(['🔍 문서 안 찾기', openFind], ['#️⃣ 쪽 이동', gotoPagePrompt]);
     items.push(['➕ 크게', () => zoomAll(1.25)], ['➖ 작게', () => zoomAll(0.8)]);
     items.push([document.body.classList.contains('night') ? '☀️ 밝은 화면' : '🌙 밤 모드', toggleNight]);
@@ -236,14 +238,16 @@ function cellValue(text) {
 async function exportXlsx() {
   const st = A.state, isXlsx = /\.xlsx$/i.test(st.file.name);
   if (isXlsx) {
-    await A.loadScript('vendor/office/exceljs.min.js');
-    const wb = new window.ExcelJS.Workbook();
-    await wb.xlsx.load(await st.file.arrayBuffer());
-    for (const e of st.xlEdits.values()) {
-      const ws = wb.getWorksheet(e.sheet); if (!ws) continue;
-      ws.getCell(e.addr).value = cellValue(e.text);
-    }
-    return new File([await wb.xlsx.writeBuffer()], st.file.name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    try {
+      await A.loadScript('vendor/office/exceljs.min.js');
+      const wb = new window.ExcelJS.Workbook();
+      await wb.xlsx.load(await st.file.arrayBuffer());
+      for (const e of st.xlEdits.values()) {
+        const ws = wb.getWorksheet(e.sheet); if (!ws) continue;
+        ws.getCell(e.addr).value = cellValue(e.text);
+      }
+      return new File([await wb.xlsx.writeBuffer()], st.file.name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    } catch (e) { console.warn('ExcelJS로 못 읽어 SheetJS로 저장', e); }
   }
   // xls·csv: SheetJS로 xlsx 새로 쓰기(서식은 일부 빠짐)
   const wb = st.xlWorkbook, X = window.XLSX;
@@ -251,7 +255,7 @@ async function exportXlsx() {
     const v = cellValue(e.text);
     X.utils.sheet_add_aoa(wb.Sheets[e.sheet], [[typeof v === 'object' ? { t: 'n', f: v.formula } : v]], { origin: e.addr });
   }
-  const name = st.file.name.replace(/\.(xls|csv)$/i, '') + '.xlsx';
+  const name = st.file.name.replace(/\.(xlsx|xls|csv)$/i, '') + '.xlsx';
   A.toast('옛 형식이라 xlsx로 저장해요(서식 일부가 빠질 수 있어요).', 4000);
   return new File([X.write(wb, { type: 'array', bookType: 'xlsx' })], name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
@@ -392,7 +396,7 @@ function startDraw(mode) {
 }
 
 // ── 사진 여러 장 → PDF ───────────────────────────
-async function imagesToPdf(files) {
+export async function imagesToPdf(files) {
   try {
     A.toast(`사진 ${files.length}장으로 PDF 만드는 중…`, 60000);
     const L = await pdfLib(), doc = await L.PDFDocument.create();

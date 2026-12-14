@@ -72,7 +72,9 @@ public class DocBridgePlugin extends Plugin {
     @Override
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
-        if (fileUri(intent) == null) return;
+        String action = intent == null ? null : intent.getAction();
+        // 파일이 든 '열기'·'공유'만이 아니라 글·링크만 온 공유도 받아서 화면이 안내하게 한다
+        if (!Intent.ACTION_VIEW.equals(action) && !Intent.ACTION_SEND.equals(action)) return;
         pending = intent;
         notifyListeners("incoming", new JSObject(), true);
     }
@@ -95,12 +97,18 @@ public class DocBridgePlugin extends Plugin {
     public void takeIncoming(PluginCall call) {
         final Intent intent = pending;
         pending = null;
-        final Uri uri = fileUri(intent);
-        if (uri == null) {
+        if (intent == null) {
             call.resolve(new JSObject());
             return;
         }
         getActivity().setIntent(new Intent(Intent.ACTION_MAIN));
+        final Uri uri = fileUri(intent);
+        if (uri == null) {
+            JSObject r = new JSObject();
+            r.put("notFile", true);
+            call.resolve(r);
+            return;
+        }
         new Thread(() -> {
             try {
                 ContentResolver cr = getContext().getContentResolver();

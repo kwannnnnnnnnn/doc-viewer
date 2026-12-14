@@ -26,9 +26,10 @@ export async function appSave(file) { return B.saveFile({ path: await toTemp(fil
 /** 안드로이드 공유 창(카톡·메일 등)을 연다. 파일 형식 제한 없음. */
 export async function appShare(file) { await B.shareFile({ path: await toTemp(file), title: file.name }); }
 
-/** 카톡 등에서 '열기'·'공유'로 넘어온 파일 꺼내기(없으면 null) */
+/** 카톡 등에서 '열기'·'공유'로 넘어온 파일 꺼내기(없으면 null, 파일이 아닌 글·링크면 'notFile') */
 export async function appTakeIncoming() {
   const r = await B.takeIncoming();
+  if (r?.notFile) return 'notFile';
   if (!r || !r.path) return null;
   const res = await fetch(C.convertFileSrc(r.path));
   if (!res.ok) throw new Error('받은 파일을 읽지 못했어요');
