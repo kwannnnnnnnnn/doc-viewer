@@ -36,14 +36,49 @@ function bytesHas(u8, text, utf16 = false) {
   }
   return false;
 }
+// zip 안의 파일 이름 목록(중앙 목록 → 안 되면 각 항목 머리) — 파일 전체에서 글자를 찾으면
+// 압축된 그림 속에 우연히 'xl/' 같은 글자가 있어 한글(HWPX)을 엑셀로 잘못 보는 일이 생긴다(12-14 실제 사고)
+function zipNames(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), dec = new TextDecoder('utf-8');
+  const names = [];
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+    if (dv.getUint32(i, true) !== 0x06054b50) continue;
+    const count = dv.getUint16(i + 10, true); let at = dv.getUint32(i + 16, true);
+    if (at === 0xffffffff || at >= u8.length) break;
+    for (let k = 0; k < count && at + 46 <= u8.length && dv.getUint32(at, true) === 0x02014b50; k++) {
+      const n = dv.getUint16(at + 28, true), e = dv.getUint16(at + 30, true), c = dv.getUint16(at + 32, true);
+      names.push(dec.decode(u8.subarray(at + 46, at + 46 + n)));
+      at += 46 + n + e + c;
+    }
+    break;
+  }
+  if (names.length) return names;
+  for (let i = 0; i + 30 < u8.length; i++) {          // 목록이 없거나 잘린 zip: 항목 머리(PK\3\4)마다 이름 읽기
+    if (u8[i] !== 0x50 || u8[i + 1] !== 0x4B || u8[i + 2] !== 3 || u8[i + 3] !== 4) continue;
+    const n = dv.getUint16(i + 26, true);
+    if (n > 0 && n < 512 && i + 30 + n <= u8.length) names.push(dec.decode(u8.subarray(i + 30, i + 30 + n)));
+  }
+  return names;
+}
+function zipKind(u8) {
+  const names = zipNames(u8);
+  const has = (p) => names.some((n) => n.startsWith(p));
+  const office = names.includes('[Content_Types].xml');
+  if (office && has('word/')) return 'docx';
+  if (office && has('xl/')) return 'xlsx';
+  if (office && has('ppt/')) return 'pptx';
+  if (names.some((n) => /^contents\//i.test(n)) || names.includes('version.xml')) return 'hwpx';
+  if (names.includes('content.xml')) {                 // 오픈오피스(ODF): 표 계산(ods)만 엑셀 보기로 열 수 있음
+    return bytesHas(u8.subarray(0, 200), 'opendocument.spreadsheet') ? 'xlsx' : 'odf';
+  }
+  if (has('word/')) return 'docx';
+  if (has('xl/')) return 'xlsx';
+  if (has('ppt/')) return 'pptx';
+  return 'zip';                                        // 속으로 못 정함 → 이름(확장자)으로
+}
 function sniffBytes(u8) {
   if (u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46) return 'pdf';
-  if (u8[0] === 0x50 && u8[1] === 0x4B) {
-    if (bytesHas(u8, 'word/')) return 'docx';
-    if (bytesHas(u8, 'xl/')) return 'xlsx';
-    if (bytesHas(u8, 'ppt/')) return 'pptx';
-    return 'hwpx';
-  }
+  if (u8[0] === 0x50 && u8[1] === 0x4B) return zipKind(u8);
   if (u8[0] === 0xD0 && u8[1] === 0xCF && u8[2] === 0x11 && u8[3] === 0xE0) {
     if (bytesHas(u8, 'EncryptedPackage', true)) return 'encrypted';
     if (bytesHas(u8, 'FileHeader', true)) return 'hwp';
@@ -54,11 +89,13 @@ function sniffBytes(u8) {
   }
   return null;
 }
+// 속으로 'zip'까지만 알면 이름(확장자)을 따르고, 그것도 없으면 한글(HWPX)로 본다
+const resolveZip = (kind, name) => (kind === 'zip' ? (['docx', 'xlsx', 'pptx', 'hwpx'].includes(kindOf(name)) ? kindOf(name) : 'hwpx') : kind);
 async function sniffKind(file) {
   const u8 = new Uint8Array(await file.arrayBuffer());
-  const inside = sniffBytes(u8);
+  const inside = resolveZip(sniffBytes(u8), file.name);
   const byName = kindOf(file.name);
-  if (inside === 'encrypted' || inside === 'doc' || inside === 'ppt') return inside;
+  if (inside === 'encrypted' || inside === 'doc' || inside === 'ppt' || inside === 'odf') return inside;
   if (byName === 'xlsx' && /\.csv$/i.test(file.name)) return 'xlsx';
   return inside || byName;
 }
@@ -145,10 +182,11 @@ async function openFile(file) {
     kind = await sniffKind(file);
     if (kind === 'encrypted' || (kind === 'xlsx' && /\.xls$/i.test(file.name) && await isEncryptedXls(file))) {
       file = await decryptOffice(file);
-      kind = sniffBytes(new Uint8Array(await file.arrayBuffer()));
+      kind = resolveZip(sniffBytes(new Uint8Array(await file.arrayBuffer())), file.name);
     }
   } catch (err) { toast(err?.message || String(err), 4000); return; }
   if (kind === 'doc' || kind === 'ppt') { toast('옛 형식(doc·ppt)은 아직 못 열어요. 워드·파워포인트에서 docx·pptx로 저장하면 열려요.', 6000); return; }
+  if (kind === 'odf') { toast('오픈오피스 문서(odt·odp)는 아직 못 열어요. 표 계산(ods)은 열려요.', 6000); return; }
   if (!kind || kind === 'encrypted') { toast('한글·PDF·워드(docx)·엑셀(xlsx·xls·csv)·파워포인트(pptx)만 열 수 있어요.', 5000); return; }
   let name = file.name;
   if (kindOf(name) !== kind && !(kind === 'xlsx' && kindOf(name) === 'xlsx')) name = (name || '문서').replace(/\.[a-z0-9]{2,5}$/i, '') + '.' + kind;
@@ -278,9 +316,18 @@ async function openOffice(file, kind) {
     const u8 = new Uint8Array(buf);
     const isCsv = /\.csv$/i.test(file.name);
     const utf8 = (() => { try { new TextDecoder('utf-8', { fatal: true }).decode(u8); return true; } catch { return false; } })();
-    const wb = isCsv
-      ? window.XLSX.read(new TextDecoder(utf8 ? 'utf-8' : 'euc-kr').decode(u8), { type: 'string', cellDates: true })
-      : window.XLSX.read(u8, { type: 'array', cellDates: true });
+    let wb;
+    try {
+      wb = isCsv
+        ? window.XLSX.read(new TextDecoder(utf8 ? 'utf-8' : 'euc-kr').decode(u8), { type: 'string', cellDates: true })
+        : window.XLSX.read(u8, { type: 'array', cellDates: true });
+    } catch (err) {
+      if (isCsv || u8[0] !== 0x50) throw err;
+      // zip 묶음이 특이한 엑셀(일부 기관 시스템이 만든 파일): JSZip으로 다시 묶어 한 번 더
+      await loadScript('vendor/office/jszip.min.js');
+      const again = await (await window.JSZip.loadAsync(u8)).generateAsync({ type: 'uint8array' });
+      wb = window.XLSX.read(again, { type: 'array', cellDates: true });
+    }
     const tabs = $('sheetTabs'); tabs.innerHTML = '';
     const showSheet = (name) => {
       for (const b of tabs.children) b.classList.toggle('on', b.textContent === name);
@@ -523,7 +570,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataT
 
 initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
-const APP_VERSION = 'v10';
+const APP_VERSION = 'v11';
 if ($('ver')) $('ver').textContent = '판 ' + APP_VERSION + (IS_APP ? ' · 앱' : '');
 if ('serviceWorker' in navigator && location.hostname !== 'localhost' && !IS_APP) {
   // 새 판이 들어오면(고치는 중이 아니면) 한 번 새로 불러와 바로 새 판으로
