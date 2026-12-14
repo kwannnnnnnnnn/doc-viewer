@@ -379,7 +379,7 @@ function loadScript(src) {
 }
 async function openOffice(file, kind) {
   show('officeView');
-  const body = $('officeBody'); body.innerHTML = ''; $('sheetTabs').hidden = true;
+  const body = $('officeBody'); body.innerHTML = ''; body.classList.remove('reflow'); $('sheetTabs').hidden = true;
   const buf = await file.arrayBuffer();
   const width = body.clientWidth;
   if (kind === 'docx') {
@@ -388,8 +388,14 @@ async function openOffice(file, kind) {
     const box = document.createElement('div'); body.appendChild(box);
     await window.docx.renderAsync(buf, box, null, { inWrapper: true, breakPages: true, experimental: true });
     // 그린 뒤 실제 폭(세로 막대 포함)으로 맞춘다
-    const page = box.querySelector('section.docx'), full = Math.max(box.scrollWidth, (page?.offsetWidth || 0) + 16), cw = body.clientWidth;
-    if (full > cw) box.style.zoom = String((cw - 6) / full);
+    state.fitDocx = () => {
+      box.style.zoom = '';
+      if (body.classList.contains('reflow')) return; // 읽기 모드: 글자 원래 크기로 폰 폭에 맞춰 줄바꿈
+      const page = box.querySelector('section.docx'), full = Math.max(box.scrollWidth, (page?.offsetWidth || 0) + 16), cw = body.clientWidth;
+      if (full > cw) box.style.zoom = String((cw - 6) / full);
+    };
+    body.classList.toggle('reflow', localStorage.getItem('docReflow') === '1');
+    state.fitDocx();
   } else if (kind === 'xlsx') {
     await loadScript('vendor/office/xlsx.full.min.js');
     const u8 = new Uint8Array(buf);

@@ -35,7 +35,11 @@ function menuItems() {
     items.push([document.body.classList.contains('night') ? '☀️ 밝은 화면' : '🌙 밤 모드', toggleNight]);
     items.push([speech.speaking ? '⏹ 읽기 멈춤' : '🔊 소리 내어 읽기', toggleSpeak]);
     if (k === 'xlsx' && !A.state.xlEditing) items.push(['✏️ 엑셀 고치기', startXlsxEdit]);
-    if (k === 'docx' && !A.state.docEditing) items.push(['✏️ 워드 글자 고치기', startDocxEdit]);
+    if (k === 'docx' && !A.state.docEditing) {
+      const on = $('officeBody').classList.contains('reflow');
+      items.push([on ? '📄 쪽 모양으로 보기' : '📖 읽기 모드(글자 크게)', () => toggleReflow(!on)]);
+      items.push(['✏️ 워드 글자 고치기', startDocxEdit]);
+    }
     if (k === 'pdf') {
       items.push(['🖍 형광펜(이 쪽)', () => startDraw('hl')], ['✍️ 손글씨·서명(이 쪽)', () => startDraw('pen')], ['💬 글 넣기(이 쪽)', () => startDraw('text')]);
       items.push(['↻ 이 쪽 돌리기', () => pdfEdit('rotate')], ['🗑 이 쪽 빼기', () => pdfEdit('delete')], ['📎 다른 PDF 뒤에 붙이기', () => $('mergeInput').click()]);
@@ -44,6 +48,13 @@ function menuItems() {
   items.push(['📷 사진으로 PDF 만들기', () => $('scanInput').click()]);
   items.push(['ℹ️ 앱 정보·오픈소스 라이선스', openAbout]);
   return items;
+}
+// 워드 읽기 모드: 쪽 폭을 풀어 글자를 원래 크기로 폰 폭에 맞춰 보여 줌(다음에 열 때도 유지)
+function toggleReflow(on) {
+  $('officeBody').classList.toggle('reflow', on);
+  localStorage.setItem('docReflow', on ? '1' : '0');
+  A.state.fitDocx?.();
+  A.toast(on ? '읽기 모드: 글자를 크게 보여 줘요(쪽 모양은 달라 보여요).' : '쪽 모양 그대로 보여 줘요.', 2500);
 }
 function openMenu() {
   const box = $('menuList'); box.innerHTML = ''; box.classList.remove('about');

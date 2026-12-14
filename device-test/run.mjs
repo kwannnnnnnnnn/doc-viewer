@@ -70,12 +70,27 @@ async function typeKorean(word) {
 // ── 파일 열기: 파일 앱·카톡의 「열기」와 같은 VIEW 신호(또는 「공유」 SEND) ──
 await sh('mkdir -p /sdcard/Documents/dt');
 async function contentUri(name) {
-  for (let i = 0; i < 15; i++) {
+  const dst = `/sdcard/Documents/dt/${name}`;
+  for (let i = 0; i < 12; i++) {
     const q = await sh(`content query --uri content://media/external/file --projection _id --where "_display_name='${name}'"`);
     const id = q.match(/_id=(\d+)/)?.[1]; if (id) return `content://media/external/file/${id}`;
+    if (i === 0) log('미디어 목록 조회:', q.trim().slice(0, 200));
+    // 미디어 목록에 넣어 달라고 요청(판마다 되는 방법이 달라 몇 가지)
+    if (i === 2) log(await sh(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://${dst}"`));
+    if (i === 4) log(await sh(`content call --uri content://media --method scan_file --arg "${dst}"`));
+    if (i === 6) log(await sh(`cmd media.provider scan ${dst} 2>&1 || true`));
     await sleep(1000);
   }
   return null;
+}
+// 파일 앱 길이 안 될 때: 앱 화면에 파일을 직접 떨어뜨려 넘김(이후 고치기·저장·공유 시험은 그대로)
+async function dropIntoApp(name) {
+  const b64 = fs.readFileSync(`${FILES}/${name}`).toString('base64');
+  await page.evaluate(([n, d]) => {
+    const bin = atob(d), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const dt = new DataTransfer(); dt.items.add(new File([u8], n));
+    document.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, [name, b64]);
 }
 async function waitOpened(ms = 60000) {
   const t0 = Date.now();
@@ -98,9 +113,16 @@ async function waitOpened(ms = 60000) {
 }
 async function openFile(name, mime, how = 'VIEW') {
   await page.evaluate(() => { window.__t = []; const s = window.__docViewer; s.dirty = false; });
-  await dev.push(fs.readFileSync(`${FILES}/${name}`), `/sdcard/Documents/dt/${name}`);
+  // /sdcard에 셸 cp로 써야(FUSE 경유) 미디어 목록에 바로 잡힌다
+  await dev.push(fs.readFileSync(`${FILES}/${name}`), `/data/local/tmp/${name}`);
+  await sh(`cp "/data/local/tmp/${name}" "/sdcard/Documents/dt/${name}"`);
   const uri = await contentUri(name);
-  if (!uri) { result(name, '열기', false, '미디어 목록에 안 잡힘'); return false; }
+  if (!uri) {
+    result(name, '파일 앱에서 열기', false, '미디어 목록에 안 잡힘 → 앱에 직접 넘겨 계속');
+    await dropIntoApp(name);
+    const r = await waitOpened(); result(name, '열기(직접 넘김)', r === 'ok', r);
+    await sleep(1200); return r === 'ok';
+  }
   const intent = how === 'SEND'
     ? `am start -a android.intent.action.SEND -t ${mime} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`
     : `am start -a android.intent.action.VIEW -d ${uri} -t ${mime} --grant-read-uri-permission -n ${PKG}/.MainActivity`;

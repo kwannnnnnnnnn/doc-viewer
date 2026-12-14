@@ -6,6 +6,9 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.view.Gravity;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -72,11 +75,28 @@ public class DocBridgePlugin extends Plugin {
                 }
             );
         installTouchSelect();
+        paintBarBackground();
     }
 
     // ── 한글 편집기(외부 rhwp 페이지)에 손가락 블록 지정 도우미 넣기 ──────
     // 편집기는 마우스 끌기로만 블록을 잡아서, 길게 누른 뒤 끌면 블록이 잡히게 하는 작은 스크립트를
     // 그 페이지(틀 안 iframe 포함)가 열릴 때 넣는다. 다른 사이트에는 넣지 않는다.
+    // 웹 화면 부품(WebView)이 140판보다 오래되면 Capacitor가 화면을 상태 표시줄 아래로 내려 그 자리가 밝은 바탕으로 남고
+    // 흰 시계·배터리 아이콘이 안 보인다 → 바탕을 위쪽 띠는 머리줄 파랑, 나머지는 화면 바탕색으로 칠해 둔다.
+    private void paintBarBackground() {
+        try {
+            int id = getContext().getResources().getIdentifier("status_bar_height", "dimen", "android");
+            int h = id > 0 ? getContext().getResources().getDimensionPixelSize(id) : 0;
+            if (h <= 0) h = Math.round(32 * getContext().getResources().getDisplayMetrics().density);
+            LayerDrawable bg = new LayerDrawable(new android.graphics.drawable.Drawable[] { new ColorDrawable(0xFFF1F5F9), new ColorDrawable(0xFF2563EB) });
+            bg.setLayerGravity(1, Gravity.TOP | Gravity.FILL_HORIZONTAL);
+            bg.setLayerHeight(1, h * 2); // 펀치홀 카메라·큰 상태 표시줄까지 넉넉히(웹 화면이 그 아래를 덮음)
+            getActivity().runOnUiThread(() -> getActivity().getWindow().getDecorView().setBackground(bg));
+        } catch (Exception e) {
+            android.util.Log.w("DocBridge", "bar background", e);
+        }
+    }
+
     private void installTouchSelect() {
         try {
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
