@@ -41,10 +41,11 @@ function menuItems() {
     }
   }
   items.push(['📷 사진으로 PDF 만들기', () => $('scanInput').click()]);
+  items.push(['ℹ️ 앱 정보·오픈소스 라이선스', openAbout]);
   return items;
 }
 function openMenu() {
-  const box = $('menuList'); box.innerHTML = '';
+  const box = $('menuList'); box.innerHTML = ''; box.classList.remove('about');
   for (const [label, fn] of menuItems()) {
     const b = document.createElement('button'); b.textContent = label;
     b.onclick = () => { closeMenu(); fn(); };
@@ -52,7 +53,21 @@ function openMenu() {
   }
   $('menu').hidden = false;
 }
-function closeMenu() { $('menu').hidden = true; }
+function closeMenu() { $('menu').hidden = true; $('menuList').classList.remove('about'); }
+
+// ── 앱 정보·오픈소스 라이선스 고지 ─────────────────
+async function openAbout() {
+  const box = $('menuList'); box.innerHTML = ''; box.classList.add('about');
+  const ver = $('ver')?.textContent || '';
+  box.insertAdjacentHTML('beforeend', `<div class="aboutHead"><b>내 문서 뷰어</b> <span>${esc(ver)}</span><button id="aboutClose">✕</button></div>
+    <p>광고·로그인 없음. 파일은 휴대폰 안에서만 열고 고칩니다(서버로 보내지 않음).<br>
+    단, 한글 <b>✏️ 고치기</b>는 rhwp 편집기 웹페이지(edwardkim.github.io/rhwp)를 불러와 그 안에서 고칩니다.</p>
+    <p>이 앱은 아래 오픈소스 부품으로 만들었습니다. 각 부품의 저작권과 라이선스 원문입니다.</p><pre id="noticeText">불러오는 중…</pre>`);
+  $('aboutClose').onclick = closeMenu;
+  $('menu').hidden = false;
+  try { $('noticeText').textContent = await (await fetch('vendor/THIRD-PARTY-NOTICES.txt')).text(); }
+  catch { $('noticeText').textContent = '라이선스 파일을 불러오지 못했어요.'; }
+}
 
 // ── 보이는 쪽 목록·지금 쪽 ────────────────────────
 function scroller() {

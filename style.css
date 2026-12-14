@@ -76,3 +76,9 @@ body.night #pdfPages canvas, body.night .hpage, body.night #officeBody > * { fil
 .ver { text-align: center; color: #94a3b8; font-size: 12px; margin-top: 18px; }
 .getapp { display: block; margin: 14px 0 0; padding: 12px; text-align: center; font-size: 15px; color: #fff; background: #16a34a; border-radius: 12px; text-decoration: none; }
 .getapp small { display: block; font-size: 12px; opacity: .9; margin-top: 2px; }
+/* 앱 정보·라이선스 */
+#menuList.about { width: calc(100vw - 12px); max-width: 720px; padding: 0 12px 12px; font-size: 13px; line-height: 1.6; }
+#menuList.about .aboutHead { position: sticky; top: 0; background: #fff; display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+#menuList.about .aboutHead span { flex: 1; color: #64748b; }
+#menuList.about .aboutHead button { border: 0; background: none; font-size: 18px; width: auto; padding: 4px 8px; }
+#menuList.about pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; background: #f8fafc; padding: 8px; border-radius: 8px; }
