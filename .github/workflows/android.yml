@@ -1,0 +1,67 @@
+# 안드로이드 앱(APK) 만들기: 앱 파일이 바뀌어 main에 올라오면 GitHub가 APK를 만들어
+# "android" 내려받기 주소(releases/download/android/doc-viewer.apk)에 덮어 올린다.
+name: 안드로이드 앱 만들기
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'app.js'
+      - 'extras.js'
+      - 'native.js'
+      - 'index.html'
+      - 'style.css'
+      - 'manifest.webmanifest'
+      - 'icons/**'
+      - 'vendor/**'
+      - 'capacitor.config.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/build-www.mjs'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: 부품 받기
+        run: npm ci --ignore-scripts
+      - name: 화면 파일 넣기
+        run: node scripts/build-www.mjs && npx cap sync android
+      - name: 서명 열쇠 꺼내기
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: echo "$KS" | base64 -d > "$RUNNER_TEMP/release.p12"
+      - name: APK 만들기
+        working-directory: android
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.p12
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.${{ github.run_number }}
+        run: chmod +x gradlew && ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: 내려받기 주소에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk doc-viewer.apk
+          ls -la doc-viewer.apk
+          gh release view android >/dev/null 2>&1 || gh release create android --title "안드로이드 앱" --notes "휴대폰에서 doc-viewer.apk를 눌러 받아 설치하세요. 새 판이 나오면 같은 주소에 덮어 올라갑니다."
+          gh release upload android doc-viewer.apk --clobber

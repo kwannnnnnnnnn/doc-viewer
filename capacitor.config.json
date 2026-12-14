@@ -1,0 +1,14 @@
+{
+  "appId": "kr.mydoc.viewer",
+  "appName": "문서뷰어",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "initialViewportFitValueHint": "cover"
+    }
+  }
+}

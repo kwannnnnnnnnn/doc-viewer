@@ -11,6 +11,8 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
     "@rhwp/core": "^0.9.2",
     "@rhwp/editor": "^0.9.2",
     "docx-preview": "^0.4.1",
@@ -23,6 +25,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
     "buffer": "^6.0.3",
     "crypto-browserify": "^3.12.1",
     "esbuild": "^0.28.2",

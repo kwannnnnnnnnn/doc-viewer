@@ -2,3 +2,6 @@ node_modules/
 _test/
 PROGRESS.md
 build/
+HANDOFF.md
+www/
+_keys/

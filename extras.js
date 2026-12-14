@@ -1,5 +1,6 @@
 // 내 문서 뷰어 — 더 쓰는 기능: 찾기·쪽 기억·쪽 이동·확대·밤 모드·읽어주기,
 // 엑셀/워드 편집, PDF 표시·서명·쪽 편집·합치기, 사진→PDF
+import { speech } from './native.js';
 let A; // app.js가 넘겨주는 것들
 const $ = (id) => document.getElementById(id);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -29,7 +30,7 @@ function menuItems() {
     items.push(['🔍 문서 안 찾기', openFind], ['#️⃣ 쪽 이동', gotoPagePrompt]);
     items.push(['➕ 크게', () => zoomAll(1.25)], ['➖ 작게', () => zoomAll(0.8)]);
     items.push([document.body.classList.contains('night') ? '☀️ 밝은 화면' : '🌙 밤 모드', toggleNight]);
-    items.push([speechSynthesis.speaking ? '⏹ 읽기 멈춤' : '🔊 소리 내어 읽기', toggleSpeak]);
+    items.push([speech.speaking ? '⏹ 읽기 멈춤' : '🔊 소리 내어 읽기', toggleSpeak]);
     if (k === 'xlsx' && !A.state.xlEditing) items.push(['✏️ 엑셀 고치기', startXlsxEdit]);
     if (k === 'docx' && !A.state.docEditing) items.push(['✏️ 워드 글자 고치기', startDocxEdit]);
     if (k === 'pdf') {
@@ -197,17 +198,13 @@ function findStep(d) {
 
 // ── 소리 내어 읽기 ───────────────────────────────
 async function toggleSpeak() {
-  if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
+  if (speech.speaking) { speech.stop(); return; }
   const texts = await pageTexts();
   const start = A.state.kind === 'xlsx' ? 0 : currentPageIndex();
   const all = texts.slice(start).join('\n').replace(/[ \t]+/g, ' ').trim();
   if (!all) { A.toast('읽을 글자가 없어요(그림으로 된 문서일 수 있어요).'); return; }
   const parts = all.match(/[^.!?。\n]{1,180}[.!?。\n]?/g) || [all];
-  const voice = speechSynthesis.getVoices().find((v) => v.lang?.startsWith('ko'));
-  for (const p of parts) {
-    const u = new SpeechSynthesisUtterance(p); u.lang = 'ko-KR'; if (voice) u.voice = voice; u.rate = 1.05;
-    speechSynthesis.speak(u);
-  }
+  try { await speech.speak(parts); } catch (e) { A.toast(e?.message || String(e), 4000); return; }
   A.toast('읽기 시작(⋮ 메뉴에서 멈춤)', 2000);
 }
 
@@ -339,14 +336,17 @@ async function pdfMerge(other) {
 }
 
 // 이 쪽 위에 그리기 → 확인하면 투명 그림으로 쪽에 얹기
+const HL_COLOR = '#ffd400', HL_OPACITY = 0.55; // 형광펜 색·진하기(화면과 저장 PDF가 같게)
 function startDraw(mode) {
   const i = currentPageIndex(), pageDiv = pageEls()[i]; if (!pageDiv) return;
-  const cv = document.createElement('canvas'); cv.className = 'drawlayer';
+  const hl = mode === 'hl';
+  const cv = document.createElement('canvas'); cv.className = 'drawlayer' + (hl ? ' hl' : '');
   const r = pageDiv.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 3);
   cv.width = r.width * dpr; cv.height = r.height * dpr;
   pageDiv.appendChild(cv);
   const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  if (mode === 'hl') { ctx.strokeStyle = 'rgba(255,230,0,0.45)'; ctx.lineWidth = 16; ctx.globalCompositeOperation = 'multiply'; }
+  // 형광펜은 불투명 노랑으로 그리고, 반투명·곱하기는 캔버스 전체에 한 번만 → 겹쳐 칠해도 진해지지 않고 글자가 보임
+  if (hl) { ctx.strokeStyle = HL_COLOR; ctx.lineWidth = Math.max(10, r.width / 45); }
   else { ctx.strokeStyle = mode === 'pen' ? '#1d3fbf' : '#d00'; ctx.lineWidth = 2.5; }
   const pt = (e) => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   let drawing = false, last = null;
@@ -359,6 +359,7 @@ function startDraw(mode) {
       return;
     }
     drawing = true; last = pt(e);
+    if (hl) { ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(last[0] + 0.1, last[1]); ctx.stroke(); }
   };
   cv.onpointermove = (e) => {
     if (!drawing) return; const p = pt(e);
@@ -383,7 +384,8 @@ function startDraw(mode) {
         : rot === 180 ? { x: width, y: height, width: w, height: h, rotate: L.degrees(180) }
         : rot === 270 ? { x: 0, y: height, width: w, height: h, rotate: L.degrees(270) }
         : { x: 0, y: 0, width, height };
-      page.drawImage(img, opts);
+      // 형광펜은 곱하기 섞기+반투명으로 얹어 밑의 글자가 그대로 보이게
+      page.drawImage(img, hl ? { ...opts, opacity: HL_OPACITY, blendMode: L.BlendMode.Multiply } : opts);
       await replacePdf(await doc.save(), `${i + 1}쪽에 넣었어요.`, i);
     } catch (e) { A.toast(e.message, 4000); }
   };

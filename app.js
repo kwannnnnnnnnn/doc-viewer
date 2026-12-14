@@ -1,6 +1,7 @@
 // 내 문서 뷰어 — 한글(HWP/HWPX)은 rhwp 편집기, PDF는 pdf.js. 파일은 휴대폰 안에서만 처리한다.
 import { createEditor } from './vendor/rhwp-editor/index.js';
 import { initExtras, restorePos } from './extras.js';
+import { IS_APP, appSave, appShare, appTakeIncoming, onIncoming, onBack, appExit, initAppLook, speech } from './native.js';
 
 const $ = (id) => document.getElementById(id);
 const state = { file: null, kind: null, editor: null, dirty: false, pdf: null, scale: 1, renderToken: 0 };
@@ -155,7 +156,7 @@ async function openFile(file) {
   state.file = file; state.kind = kind; state.dirty = false;
   Object.assign(state, { xlEditing: false, docEditing: false, exportEdited: null, xlEdits: new Map(), docx: null, hscale: 1 });
   $('hwpPages').style.removeProperty('--hs'); $('officeBody').classList.remove('editing'); $('findBar').hidden = true;
-  if (speechSynthesis.speaking) speechSynthesis.cancel();
+  if (speech.speaking) speech.stop();
   $('title').textContent = file.name;
   saveRecent(file);
   try {
@@ -407,7 +408,7 @@ async function currentFile() {
   const f = state.file;
   if (!f) return null;
   if (state.dirty && state.exportEdited) return state.exportEdited();
-  if ((state.kind === 'hwp' || state.kind === 'hwpx') && state.editor && state.editing && state.dirty) {
+  if ((state.kind === 'hwp' || state.kind === 'hwpx') && state.editor && state.editing) {
     const bytes = state.kind === 'hwpx' ? await state.editor.exportHwpx() : await state.editor.exportHwp();
     return new File([bytes], f.name, { type: state.kind === 'hwpx' ? 'application/hwp+zip' : 'application/x-hwp' });
   }
@@ -416,26 +417,31 @@ async function currentFile() {
 
 // ── 공유(보내기) ──────────────────────────────────
 async function shareCurrent() {
+  let file;
   try {
-    const file = await currentFile();
+    file = await currentFile();
     if (!file) return;
+    // 안드로이드 앱: 형식 제한 없이 바로 공유 창(카톡 등)
+    if (IS_APP) { await appShare(file); return; }
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: file.name });
-      return;
+      try { await navigator.share({ files: [file], title: file.name }); return; }
+      catch (err) { if (err?.name === 'AbortError') return; /* 크롬이 막으면(Permission denied) 아래 다른 방법으로 */ }
     }
     // 휴대폰 크롬은 PDF·사진 등만 공유를 허락하고 한글·엑셀·워드·PPT 파일은 막는다
-    if ((state.kind === 'hwp' || state.kind === 'hwpx') && confirm('휴대폰 크롬은 한글 파일을 바로 공유하지 못하게 막아요.\n\n[확인] PDF로 바꿔서 공유\n[취소] 휴대폰에 저장(카톡에서 파일 첨부로 보내기)')) {
+    if ((state.kind === 'hwp' || state.kind === 'hwpx') && confirm('휴대폰 크롬은 한글 파일을 바로 공유하지 못하게 막아요.\n(안드로이드 앱을 깔면 바로 공유돼요. 첫 화면 초록 단추)\n\n[확인] PDF로 바꿔서 공유\n[취소] 휴대폰에 저장(카톡에서 파일 첨부로 보내기)')) {
       const pdf = await hwpToPdf();
-      if (navigator.canShare?.({ files: [pdf] })) { await navigator.share({ files: [pdf], title: pdf.name }); return; }
+      try { if (navigator.canShare?.({ files: [pdf] })) { await navigator.share({ files: [pdf], title: pdf.name }); return; } }
+      catch (err) { if (err?.name === 'AbortError') return; }
       downloadFile(pdf); return;
     }
     downloadFile(file);
-    toast('휴대폰 크롬은 이 형식을 바로 공유하지 못해요. 다운로드 폴더에 저장했으니 카톡에서 📎 → 파일로 보내 주세요.', 7000);
+    toast('휴대폰 크롬은 이 형식을 바로 공유하지 못해요. 다운로드 폴더에 저장했으니 카톡에서 📎 → 파일로 보내 주세요. (안드로이드 앱을 깔면 바로 공유돼요)', 8000);
   } catch (err) {
     if (err?.name !== 'AbortError') toast('공유하지 못했어요: ' + (err?.message || err), 4000);
   }
 }
 function downloadFile(file) {
+  if (IS_APP) { appSave(file).then((r) => toast(`다운로드 폴더에 「${r?.name || file.name}」(으)로 저장했어요.`, 3500)).catch((e) => toast('저장하지 못했어요: ' + (e?.message || e), 4000)); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file); a.download = file.name;
   document.body.appendChild(a); a.click(); a.remove();
@@ -466,12 +472,14 @@ async function saveCurrent() {
   try {
     const file = await currentFile();
     if (!file) return;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(file); a.download = file.name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    if (state.dirty) { state.file = file; saveRecent(file); state.editor?.notifySaved?.(file.name); state.dirty = false; }
-    toast('다운로드 폴더에 저장했어요.');
+    let msg = '다운로드 폴더에 저장했어요.';
+    if (IS_APP) {
+      const r = await appSave(file);
+      msg = `다운로드 폴더에 「${r?.name || file.name}」${r?.overwritten ? '(으)로 덮어' : '(으)로'} 저장했어요.`;
+    } else downloadFile(file);
+    if (file !== state.file) { state.file = file; saveRecent(file); state.editor?.notifySaved?.(file.name); }
+    state.dirty = false;
+    toast(msg, 3500);
   } catch (err) { toast('저장하지 못했어요: ' + (err?.message || err), 4000); }
 }
 
@@ -515,9 +523,9 @@ document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataT
 
 initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
-const APP_VERSION = 'v9';
-if ($('ver')) $('ver').textContent = '판 ' + APP_VERSION;
-if ('serviceWorker' in navigator && location.hostname !== 'localhost') {
+const APP_VERSION = 'v10';
+if ($('ver')) $('ver').textContent = '판 ' + APP_VERSION + (IS_APP ? ' · 앱' : '');
+if ('serviceWorker' in navigator && location.hostname !== 'localhost' && !IS_APP) {
   // 새 판이 들어오면(고치는 중이 아니면) 한 번 새로 불러와 바로 새 판으로
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -526,4 +534,31 @@ if ('serviceWorker' in navigator && location.hostname !== 'localhost') {
   navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {});
 }
 renderRecent();
-takeSharedFile();
+
+// ── 안드로이드 앱(카톡 '열기'·'공유'로 받기, 뒤로 가기) ─────
+async function takeAppFile() {
+  try {
+    const f = await appTakeIncoming();
+    if (!f) return;
+    if (state.dirty && !confirm('고친 내용이 저장되지 않았어요. 새로 받은 파일을 열까요?')) return;
+    state.dirty = false;
+    await openFile(f);
+  } catch (err) { toast(err?.message || String(err), 4000); }
+}
+if (IS_APP) {
+  initAppLook();
+  $('fileInput').removeAttribute('accept'); // 앱에선 모든 파일을 보여 주고 속을 보고 판별(한글 파일이 회색으로 막히지 않게)
+  $('mergeInput').removeAttribute('accept');
+  onIncoming(takeAppFile);
+  takeAppFile();
+  onBack(() => {
+    if (!$('menu').hidden) { $('menu').hidden = true; return; }
+    if (!$('drawBar').hidden) { $('drawCancel').click(); return; }
+    if (!$('findBar').hidden) { $('findClose').click(); return; }
+    if (state.file) { $('btnHome').click(); return; }
+    appExit();
+  });
+} else {
+  if (/Android/i.test(navigator.userAgent) && $('getApp')) $('getApp').hidden = false;
+  takeSharedFile();
+}
