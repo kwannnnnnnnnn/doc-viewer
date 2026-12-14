@@ -164,6 +164,7 @@ function show(view) {
   $('btnShare').hidden = !inDoc;
   $('btnSave').hidden = !inDoc;
   $('btnEdit').hidden = true;
+  if (state.drawPending) state.drawPending.cancel();
   $('drawBar').hidden = true;
   if (!inDoc) { $('title').textContent = '내 문서 뷰어'; state.file = null; state.kind = null; }
 }
@@ -496,6 +497,7 @@ $('btnEdit').addEventListener('click', startEdit);
 
 // ── 지금 파일(고친 내용 포함) 꺼내기 ───────────────
 async function currentFile() {
+  if (state.drawPending) await state.drawPending.apply(); // 형광펜·손글씨를 칠하던 중이면 먼저 문서에 넣기
   const f = state.file;
   if (!f) return null;
   if (state.dirty && state.exportEdited) return state.exportEdited();
@@ -573,7 +575,8 @@ async function saveCurrent() {
       const r = await appSave(file);
       msg = `다운로드 폴더에 「${r?.name || file.name}」${r?.overwritten ? '(으)로 덮어' : '(으)로'} 저장했어요.`;
     } else downloadFile(file);
-    if (file !== state.file) { state.file = file; saveRecent(file); state.editor?.notifySaved?.(file.name)?.catch?.(() => {}); }
+    if (file !== state.file) { state.file = file; state.editor?.notifySaved?.(file.name)?.catch?.(() => {}); }
+    saveRecent(file);
     state.dirty = false;
     toast(msg, 3500);
   } catch (err) { toast('저장하지 못했어요: ' + (err?.message || err), 4000); }
@@ -605,21 +608,22 @@ async function takeSharedFile() {
 const pick = () => $('fileInput').click();
 $('btnOpen').onclick = pick; $('bigOpen').onclick = pick;
 $('fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openFile(f); };
+const unsaved = () => state.dirty || !!state.drawPending?.touched();
 $('btnHome').onclick = () => {
-  if (state.dirty && !confirm('고친 내용이 저장되지 않았어요. 그래도 나갈까요?')) return;
+  if (unsaved() && !confirm('고친 내용이 저장되지 않았어요. 그래도 나갈까요?')) return;
   state.dirty = false; show('home'); renderRecent();
 };
 $('btnShare').onclick = shareCurrent;
 $('btnSave').onclick = saveCurrent;
 $('zoomIn').onclick = () => zoom(1.25);
 $('zoomOut').onclick = () => zoom(0.8);
-window.addEventListener('beforeunload', (e) => { if (state.dirty) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', (e) => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) openFile(f); });
 
 initExtras({ state, toast, openFile, loadScript, zoomPdf: zoom, reopenPdf: openPdf, redraw: () => { drawVisible(); drawHwpVisible(); } });
 window.__docViewer = state; // 문제 확인용
-const APP_VERSION = 'v13';
+const APP_VERSION = 'v14';
 if ($('ver')) $('ver').textContent = '판 ' + APP_VERSION + (IS_APP ? ' · 앱' : '');
 if ('serviceWorker' in navigator && location.hostname !== 'localhost' && !IS_APP) {
   // 새 판이 들어오면(고치는 중이 아니면) 한 번 새로 불러와 바로 새 판으로
@@ -637,7 +641,7 @@ async function takeAppFile() {
     const f = await appTakeIncoming();
     if (!f) return;
     if (f === 'notFile') { toast('파일이 아니라서 열 수 없어요. 카톡에서 파일을 길게 눌러 "공유"하거나 "열기"로 보내 주세요.', 6000); return; }
-    if (state.dirty && !confirm('고친 내용이 저장되지 않았어요. 새로 받은 파일을 열까요?')) return;
+    if (unsaved() && !confirm('고친 내용이 저장되지 않았어요. 새로 받은 파일을 열까요?')) return;
     state.dirty = false;
     if (/^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name)) { await extras.imagesToPdf([f]); return; }
     await openFile(f);
@@ -652,7 +656,12 @@ if (IS_APP) {
   takeAppFile();
   onBack(() => {
     if (!$('menu').hidden) { $('menu').hidden = true; return; }
-    if (!$('drawBar').hidden) { $('drawCancel').click(); return; }
+    if (state.drawPending) {
+      if (!state.drawPending.touched()) state.drawPending.cancel();
+      else if (confirm('칠한 것을 문서에 넣을까요?\n[확인] 넣기   [취소] 버리기')) state.drawPending.apply().catch(() => {});
+      else state.drawPending.cancel();
+      return;
+    }
     if (!$('findBar').hidden) { $('findClose').click(); return; }
     if (state.file) { $('btnHome').click(); return; }
     appExit();

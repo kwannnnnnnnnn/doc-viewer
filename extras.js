@@ -368,16 +368,17 @@ function startDraw(mode) {
   if (hl) { ctx.strokeStyle = HL_COLOR; ctx.lineWidth = Math.max(10, r.width / 45); }
   else { ctx.strokeStyle = mode === 'pen' ? '#1d3fbf' : '#d00'; ctx.lineWidth = 2.5; }
   const pt = (e) => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
-  let drawing = false, last = null;
+  let drawing = false, last = null, touched = false;
   cv.onpointerdown = (e) => {
     e.preventDefault(); cv.setPointerCapture(e.pointerId);
     if (mode === 'text') {
       const [x, y] = pt(e); const t = prompt('넣을 글'); if (!t) return;
+      touched = true;
       ctx.fillStyle = '#d00'; ctx.font = `${Math.max(12, r.width / 40)}px sans-serif`;
       t.split('\n').forEach((line, k) => ctx.fillText(line, x, y + k * r.width / 34));
       return;
     }
-    drawing = true; last = pt(e);
+    drawing = true; touched = true; last = pt(e);
     if (hl) { ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(last[0] + 0.1, last[1]); ctx.stroke(); }
   };
   cv.onpointermove = (e) => {
@@ -388,10 +389,13 @@ function startDraw(mode) {
   const bar = $('drawBar'); bar.hidden = false;
   $('drawHint').textContent = mode === 'text' ? '글 넣을 곳을 누르세요' : mode === 'hl' ? '칠할 곳을 문지르세요' : '손가락으로 쓰세요';
   $('pdfPages').style.overflow = 'hidden';
-  const end = () => { bar.hidden = true; cv.remove(); $('pdfPages').style.overflow = ''; };
+  const end = () => { bar.hidden = true; cv.remove(); $('pdfPages').style.overflow = ''; A.state.drawPending = null; };
   $('drawCancel').onclick = end;
+  // 「넣기」를 안 누르고 💾·📤·뒤로를 눌러도 칠한 것이 빠지지 않게 먼저 넣는다
+  A.state.drawPending = { touched: () => touched, apply: () => $('drawOk').onclick(), cancel: end };
   $('drawOk').onclick = async () => {
     try {
+      if (!touched) { end(); return; }
       const png = await new Promise((res) => cv.toBlob(res, 'image/png'));
       end();
       const [L, doc] = await loadForEdit();
@@ -406,7 +410,7 @@ function startDraw(mode) {
       // 형광펜은 곱하기 섞기+반투명으로 얹어 밑의 글자가 그대로 보이게
       page.drawImage(img, hl ? { ...opts, opacity: HL_OPACITY, blendMode: L.BlendMode.Multiply } : opts);
       await replacePdf(await doc.save(), `${i + 1}쪽에 넣었어요.`, i);
-    } catch (e) { A.toast(e.message, 4000); }
+    } catch (e) { A.toast(e.message, 4000); throw e; }
   };
 }
 
